@@ -128,14 +128,14 @@ HTTP-режим stateless, по умолчанию слушает `127.0.0.1` с
 
 | Инструмент | Описание | Токен? |
 |------|-------------|:------:|
-| `list_application_collections` | Коллекции (папки) откликов и состояния по вакансии — начните с этого | **да** |
-| `list_applications` | Список откликов в коллекции (`page` / `per_page` / `order_by`) | **да** |
-| `get_application` | Карточка отклика по topic id | **да** |
-| `get_application_messages` | Сообщения в переписке по отклику | **да** |
+| `list_application_collections` | Воронка: счётчики по этапам и подэтапам + `with_updates`; ids подэтапов для `list_applications` | **да** |
+| `list_applications` | Список откликов: `collection` (по умолчанию `response`) или `sub_collection` (id/имя), `with_updates_only`, `page` / `per_page` / `order_by` | **да** |
+| `get_application` | Полная карточка отклика (опыт, релевантность, этап, счётчики сообщений) — без платного `get_resume` | **да** |
+| `get_application_messages` | Переписка с пагинацией (`page` / `per_page`, max 50) | **да** |
 | `get_negotiations_statistics` | Статистика откликов по работодателю (`employer_id`) | **да** |
 | `get_preferred_negotiations_order` | Предпочтительная сортировка откликов по вакансии | **да** |
 
-Типичный flow: `list_application_collections` → `list_applications` → `get_application` → `get_application_messages` / `get_resume`.
+Типичный flow: `list_application_collections` → прочитать счётчики подэтапов → `list_applications(collection|sub_collection, with_updates_only?)` → `get_application` → `get_application_messages(nid, page, per_page)`. Везде доступен `raw: true` для сырого JSON. `get_resume` нужен только если не хватает полей карточки отклика (это платный запрос к базе резюме).
 
 ### Работодатели
 

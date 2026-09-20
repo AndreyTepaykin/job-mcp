@@ -252,28 +252,33 @@ const TOOLS: ToolDef[] = [
   {
     name: "list_application_collections",
     description:
-      "List negotiation collections and employer states for a vacancy (inbox folders). Start here before list_applications. Requires HH_ACCESS_TOKEN.",
+      "Vacancy application funnel: per-stage and per-sub-stage counters plus unread (with_updates). " +
+      "Sub-collection ids are inputs for list_applications. Also lists employer_states. " +
+      "Start here before list_applications. Requires HH_ACCESS_TOKEN.",
     schema: listApplicationCollectionsSchema.shape,
     handler: handleListApplicationCollections,
   },
   {
     name: "list_applications",
     description:
-      "List applications/responses in a negotiation collection for a vacancy (page/per_page/order_by). Requires HH_ACCESS_TOKEN.",
+      "List applications for a vacancy by collection or sub_collection (id/name), with optional " +
+      "with_updates_only filter, page/per_page/order_by. Defaults collection to response. " +
+      "Requires HH_ACCESS_TOKEN.",
     schema: listApplicationsSchema.shape,
     handler: handleListApplications,
   },
   {
     name: "get_application",
     description:
-      "Get a single application/negotiation by topic id. Requires HH_ACCESS_TOKEN.",
+      "Full application card from the negotiations endpoint (candidate, relevant experience, " +
+      "funnel stage, message counters) — prefer over get_resume for screening. Requires HH_ACCESS_TOKEN.",
     schema: getApplicationSchema.shape,
     handler: handleGetApplication,
   },
   {
     name: "get_application_messages",
     description:
-      "Get chat messages for an application/negotiation topic. Requires HH_ACCESS_TOKEN.",
+      "Paginated chat messages for an application topic (page/per_page, max 50). Requires HH_ACCESS_TOKEN.",
     schema: getApplicationMessagesSchema.shape,
     handler: handleGetApplicationMessages,
   },

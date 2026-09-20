@@ -5,6 +5,32 @@ All notable changes to this project are documented here. This project adheres to
 
 ## [Unreleased]
 
+## [2.2.2] - 2026-09-19
+
+### Fixed
+- **`list_application_collections`** no longer prints hh.ru static `description` (e.g.
+  «Откликов не найдено.») as if it were a count. Output is a funnel with per-stage and
+  per-sub-stage `counters.total` / `with_updates`, skipping `hidden` collections.
+- **`get_application`** / list rows again include recruiter-relevant fields from the
+  negotiations payload (age, salary, citizenship, relevant experience + vacancy match,
+  funnel sub-stage, message counters) so screening need not call paid `get_resume`.
+- **`list_applications` `sub_collection` scoping** when `collection` is also set: hh.ru
+  may send `root_collection: true` (boolean) instead of a parent id string — we now
+  fall back to the enclosing collection id so names like «Остальные» resolve under
+  `consider` / other stages.
+
+### Added
+- **`list_applications`**: optional `sub_collection` (id, bare stage id, or name/substring)
+  with self-correcting error that enumerates available sub-stages; optional
+  `with_updates_only`; `collection` defaults to `response` and accepts sub-collection ids.
+- **`get_application_messages`**: `page` / `per_page` (default 20, max 50), pagination
+  header, unread marker, 800-char truncation, next-page hint.
+- Shared `fmtDateTime` / `fmtMonths` / `fmtAge` for compact Russian dates and durations
+  in negotiations formatters.
+
+### Changed
+- Negotiations compact dates use `DD.MM.YYYY HH:MM` instead of raw ISO strings.
+
 ## [2.2.1] - 2026-09-18
 
 ### Fixed

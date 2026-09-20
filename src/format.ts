@@ -243,93 +243,282 @@ export function formatNamedIdList(items: NamedId[] | undefined, empty = "(пус
   return items.map((i) => `${i.id} — ${i.name}`).join("\n");
 }
 
-export function formatApplicationCollections(data: NegotiationsCollectionsResponse): string {
-  const cols = data.collections ?? [];
-  const states = data.employer_states ?? [];
+function pad2(n: number): string {
+  return String(n).padStart(2, "0");
+}
+
+/** Compact local datetime: `12.09.2026 10:54`. */
+export function fmtDateTime(value?: string | null): string {
+  if (!value) return "—";
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return String(value);
+  return `${pad2(d.getDate())}.${pad2(d.getMonth() + 1)}.${d.getFullYear()} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
+/** Russian duration: `2 г. 3 мес.` / `2 г.` / `3 мес.`. */
+export function fmtMonths(months?: number | null): string | null {
+  if (months == null) return null;
+  const years = Math.floor(months / 12);
+  const rest = months % 12;
+  if (years && rest) return `${years} г. ${rest} мес.`;
+  if (years) return `${years} г.`;
+  return `${rest} мес.`;
+}
+
+/** Russian age with pluralisation: `48 лет` / `1 год` / `2 года`. */
+export function fmtAge(age?: number | null): string | null {
+  if (age == null) return null;
+  const abs = Math.abs(age) % 100;
+  const last = abs % 10;
+  const form =
+    abs > 10 && abs < 20 ? "лет" : last === 1 ? "год" : last >= 2 && last <= 4 ? "года" : "лет";
+  return `${age} ${form}`;
+}
+
+function fmtAmountSalary(salary?: { amount?: number | null; currency?: string | null } | null): string | null {
+  if (!salary || salary.amount == null) return null;
+  const sym = !salary.currency || salary.currency === "RUR" ? "₽" : salary.currency;
+  return `${Number(salary.amount).toLocaleString(RU)} ${sym}`;
+}
+
+function fullName(resume?: NegotiationItem["resume"]): string {
+  const name = [resume?.last_name, resume?.first_name, resume?.middle_name]
+    .filter(Boolean)
+    .join(" ")
+    .trim();
+  return name || "Без имени";
+}
+
+export function formatApplicationCollections(
+  data: NegotiationsCollectionsResponse,
+  vacancyId: string,
+): string {
   const lines: string[] = [];
-  lines.push(`Коллекции откликов: ${cols.length}`);
-  if (!cols.length) {
-    lines.push("(пусто)");
-  } else {
-    for (const c of cols) {
-      const desc = c.description ? ` — ${c.description}` : "";
-      lines.push(`• ${c.id}: ${c.name}${desc}`);
+  let total = 0;
+  for (const c of data.collections ?? []) {
+    if (c.hidden) continue;
+    const count = c.counters?.total ?? 0;
+    const updates = c.counters?.with_updates ?? 0;
+    total += count;
+    lines.push(
+      `• ${c.name} [${c.id}]: ${count}${updates ? ` · с изменениями ${updates}` : ""}`,
+    );
+    for (const sub of c.sub_collections ?? []) {
+      const n = sub.counters?.total ?? 0;
+      const u = sub.counters?.with_updates ?? 0;
+      lines.push(
+        `    – ${sub.name} (sub_collection id ${sub.id}): ${n}${u ? ` · с изменениями ${u}` : ""}`,
+      );
     }
   }
-  if (states.length) {
-    lines.push(`\nСостояния работодателя:`);
-    lines.push(formatNamedIdList(states));
+
+  let body: string;
+  if (!lines.length) {
+    body = `Воронка откликов по вакансии ${vacancyId}: данных нет (вакансия не ваша или не найдена)`;
+  } else {
+    body = [
+      `Воронка откликов по вакансии ${vacancyId}: всего ${total}`,
+      "",
+      ...lines,
+      "",
+      `Итого откликов: ${total}`,
+    ].join("\n");
   }
-  return lines.join("\n");
+
+  const states = data.employer_states ?? [];
+  if (!states.length) return body;
+  return `${body}\n\nСостояния работодателя:\n${formatNamedIdList(states)}`;
 }
 
-function formatNegotiationListItem(n: NegotiationItem, idx: number): string {
-  const name = [n.resume?.first_name, n.resume?.last_name].filter(Boolean).join(" ");
-  const title = n.resume?.title ?? "—";
+export function formatNegotiationListItem(n: NegotiationItem, idx: number): string {
+  const r = n.resume ?? {};
+  const head = [fullName(r), fmtAge(r.age)].filter(Boolean).join(", ");
+  const lines = [`${idx}. ${head} — ${r.title ?? "без должности"}`];
   const state = n.employer_state?.name ?? n.state?.name ?? "—";
-  const meta = [
-    name || null,
-    n.resume?.area?.name,
-    n.resume?.age != null ? `${n.resume.age} лет` : null,
-    n.has_updates ? "есть обновления" : null,
-  ].filter(Boolean);
-  const lines: string[] = [];
-  lines.push(`${idx}. ${title} · ${state} (id=${n.id})`);
-  if (meta.length) lines.push(`   ${meta.join(" · ")}`);
-  if (n.resume?.id) lines.push(`   resume_id=${n.resume.id}`);
-  if (n.created_at || n.updated_at) {
-    lines.push(`   создан=${n.created_at ?? "—"} · обновлён=${n.updated_at ?? "—"}`);
-  }
-  if (n.resume?.alternate_url) lines.push(`   ${n.resume.alternate_url}`);
+  const substage = n.funnel_stage?.substate?.name;
+  lines.push(
+    `   ${[
+      substage ? `${state} / ${substage}` : state,
+      `отклик ${fmtDateTime(n.created_at)}`,
+      n.has_updates ? `изменения ${fmtDateTime(n.updated_at)}` : null,
+      n.counters?.messages != null
+        ? `сообщений ${n.counters.messages}${
+            n.counters.unread_messages ? ` (новых ${n.counters.unread_messages})` : ""
+          }`
+        : null,
+    ]
+      .filter(Boolean)
+      .join(" · ")}`,
+  );
+  lines.push(
+    `   ${[
+      r.total_experience?.months != null ? `опыт ${fmtMonths(r.total_experience.months)}` : null,
+      n.relevant_experience?.total_months != null
+        ? `релевантный ${fmtMonths(n.relevant_experience.total_months)}`
+        : null,
+      r.area?.name,
+      fmtAmountSalary(r.salary),
+      `тема ${n.id}`,
+      r.id ? `resume_id=${r.id}` : null,
+      r.alternate_url,
+    ]
+      .filter(Boolean)
+      .join(" · ")}`,
+  );
   return lines.join("\n");
 }
 
-export function formatApplicationList(result: SearchResult<NegotiationItem>): string {
-  const header = paginationHeader("откликов", result);
-  if (!result.items?.length) return `${header}\n(пусто)`;
+export interface FormatApplicationListOptions {
+  vacancyId?: string;
+  collection?: string;
+  label?: string;
+  onlyWithUpdates?: boolean;
+}
+
+export function formatApplicationList(
+  result: SearchResult<NegotiationItem>,
+  options: FormatApplicationListOptions = {},
+): string {
+  const items = result.items ?? [];
+  const found = typeof result.found === "number" ? result.found : items.length;
+  const page = (result.page ?? 0) + 1;
+  const pages = result.pages ?? 1;
+  const collection = options.collection ?? "response";
+  const label = options.label ?? collection;
+
+  let header: string;
+  if (options.vacancyId) {
+    header =
+      `Отклики по вакансии ${options.vacancyId} — ${label} [${collection}]: ` +
+      (options.onlyWithUpdates
+        ? `после фильтра ${items.length} из ${found} (страница ${page} из ${pages})`
+        : `${found} найдено (страница ${page} из ${pages}, показано ${items.length})`);
+  } else {
+    header = options.onlyWithUpdates
+      ? `Найдено откликов: после фильтра ${items.length} из ${found} (страница ${page} из ${pages})`
+      : paginationHeader("откликов", result);
+  }
+
+  const note = options.onlyWithUpdates
+    ? "\n(фильтр: только отклики с изменениями от соискателя)"
+    : "";
+  if (!items.length) return `${header}${note}\n(пусто)`;
   return (
-    header +
-    "\n\n" +
-    result.items.map((n, i) => formatNegotiationListItem(n, i + 1)).join("\n\n")
+    `${header}${note}\n\n` + items.map((n, i) => formatNegotiationListItem(n, i + 1)).join("\n\n")
   );
 }
 
-export function formatApplication(n: NegotiationItem): string {
+export function formatApplication(n: NegotiationItem, opts: { vacancyId?: string } = {}): string {
+  const r = n.resume ?? {};
   const lines: string[] = [];
-  const name = [n.resume?.first_name, n.resume?.last_name].filter(Boolean).join(" ");
-  lines.push(`# Отклик ${n.id}`);
-  lines.push(`Статус: ${n.employer_state?.name ?? n.state?.name ?? "—"}`);
-  if (n.vacancy?.name) {
-    lines.push(`Вакансия: ${n.vacancy.name}${n.vacancy.id ? ` (id=${n.vacancy.id})` : ""}`);
-  }
-  if (n.resume) {
+  const head = [fullName(r), fmtAge(r.age)].filter(Boolean).join(", ");
+  lines.push(`# ${head} — ${r.title ?? "без должности"}`);
+
+  const vacId = n.vacancy?.id ?? opts.vacancyId;
+  lines.push(`Вакансия: ${n.vacancy?.name ?? "—"}${vacId ? ` (id=${vacId})` : ""}`);
+
+  const stage = [n.employer_state?.name ?? n.state?.name, n.funnel_stage?.substate?.name]
+    .filter(Boolean)
+    .join(" / ");
+  lines.push(`Этап: ${stage || "—"} · тема ${n.id} · источник ${n.source ?? "—"}`);
+
+  lines.push(
+    `Создан: ${fmtDateTime(n.created_at)} · активность: ${fmtDateTime(n.updated_at)}` +
+      (n.has_updates ? " · есть изменения" : "") +
+      (n.viewed_by_opponent === false ? " · соискатель не читал" : ""),
+  );
+
+  const candidate = [
+    r.area?.name,
+    r.gender?.name,
+    fmtAmountSalary(r.salary),
+    r.total_experience?.months != null ? `опыт ${fmtMonths(r.total_experience.months)}` : null,
+    r.citizenship?.length
+      ? `гражданство: ${r.citizenship.map((c) => c.name).join(", ")}`
+      : null,
+  ].filter(Boolean);
+  if (candidate.length) lines.push(`Кандидат: ${candidate.join(" · ")}`);
+
+  const rel = n.relevant_experience;
+  if (rel?.total_months != null) {
     lines.push(
-      `Резюме: ${n.resume.title ?? "—"}${n.resume.id ? ` (id=${n.resume.id})` : ""}` +
-        (name ? ` · ${name}` : ""),
+      `Релевантный опыт: ${fmtMonths(rel.total_months)}` +
+        (rel.vacancy_requirements_match
+          ? " · соответствует требованиям вакансии"
+          : " · по требованиям вакансии не совпадает"),
     );
-    if (n.resume.alternate_url) lines.push(`Ссылка: ${n.resume.alternate_url}`);
   }
-  if (n.created_at) lines.push(`Создан: ${n.created_at}`);
-  if (n.updated_at) lines.push(`Обновлён: ${n.updated_at}`);
-  if (n.messages_url) lines.push(`Сообщения: get_application_messages с nid=${n.id}`);
+
+  if (n.counters) {
+    lines.push(
+      `Сообщений: ${n.counters.messages ?? 0}` +
+        (n.counters.unread_messages ? ` (новых ${n.counters.unread_messages})` : ""),
+    );
+  }
+
+  if (r.experience?.length) {
+    lines.push("", "Опыт работы:");
+    for (const e of r.experience.slice(0, 8)) {
+      lines.push(
+        `  • ${[e.position, e.company].filter(Boolean).join(" @ ")} (${e.start ?? "?"} – ${e.end ?? "по наст. время"})`,
+      );
+    }
+  }
+  if (r.education?.primary?.length) {
+    lines.push("", "Образование:");
+    for (const ed of r.education.primary.slice(0, 4)) {
+      lines.push(
+        `  • ${[ed.name, ed.organization, ed.result, ed.year].filter(Boolean).join(", ")}`,
+      );
+    }
+  }
+  if (r.skill_set?.length) {
+    lines.push("", `Навыки: ${r.skill_set.slice(0, 20).join(", ")}`);
+  }
+
+  if (r.id || r.alternate_url || r.title) {
+    lines.push(
+      "",
+      `Резюме: ${r.title ?? ""} (id=${r.id ?? "—"})` +
+        (r.alternate_url ? ` · ${r.alternate_url}` : ""),
+    );
+  }
+
+  lines.push("", `Переписка: get_application_messages(nid="${n.id}")`);
   return lines.join("\n");
 }
 
-export function formatApplicationMessages(data: NegotiationMessagesResponse): string {
+export function formatApplicationMessages(
+  data: NegotiationMessagesResponse,
+  topicId: string,
+): string {
   const items = data.items ?? [];
   const found = data.found ?? items.length;
-  const lines: string[] = [`Сообщений: ${found}`];
-  if (!items.length) {
-    lines.push("(пусто)");
-    return lines.join("\n");
-  }
-  for (const m of items) {
-    const who = m.author?.participant_type ?? "?";
-    const when = m.created_at ?? "";
-    const text = m.text ? truncate(stripTags(m.text), 400) : "(без текста)";
-    lines.push(`• [${who}] ${when}: ${text}`);
-  }
-  return lines.join("\n");
+  const page = (data.page ?? 0) + 1;
+  const pages = data.pages ?? 1;
+  const header = `Переписка по отклику ${topicId}: ${found} сообщений (страница ${page} из ${pages}, показано ${items.length})`;
+  if (!items.length) return `${header}\n(пусто)`;
+
+  const WHO: Record<string, string> = {
+    applicant: "соискатель",
+    employer: "работодатель",
+  };
+  const body = items
+    .map((m) => {
+      const who =
+        WHO[m.author?.participant_type ?? ""] ?? m.author?.participant_type ?? "—";
+      const flags = m.viewed_by_me === false ? " не прочитано" : "";
+      const raw = m.text ? stripTags(m.text) : "";
+      const text = raw ? truncate(raw, 800) : "(без текста)";
+      return `${fmtDateTime(m.created_at)} · ${who}${flags}: ${text}`;
+    })
+    .join("\n");
+
+  const next =
+    (data.page ?? 0) + 1 < pages
+      ? `\n\nСледующая страница: page=${(data.page ?? 0) + 1}`
+      : "";
+  return `${header}\n\n${body}${next}`;
 }
 
 export function formatNegotiationsHistory(data: NegotiationsHistory): string {

@@ -87,11 +87,24 @@ export interface NamedId {
   name: string;
 }
 
+export interface NegotiationSubCollection {
+  id: string;
+  name: string;
+  /** hh.ru may send a parent collection id string, or a boolean `true`. */
+  root_collection?: string | boolean;
+  counters?: { total?: number; with_updates?: number };
+}
+
 export interface NegotiationCollection {
   id: string;
   name: string;
   description?: string;
   url?: string;
+  hidden?: boolean;
+  short_name?: string;
+  order_types?: string[];
+  counters?: { total?: number; with_updates?: number };
+  sub_collections?: NegotiationSubCollection[];
 }
 
 export interface NegotiationsCollectionsResponse {
@@ -109,14 +122,49 @@ export interface NegotiationItem {
   url?: string;
   messages_url?: string;
   viewed_by_opponent?: boolean;
+  source?: string;
+  funnel_stage?: {
+    id?: string;
+    name?: string;
+    substate?: { id?: string; name?: string };
+  };
+  relevant_experience?: {
+    total_months?: number;
+    vacancy_requirements_match?: boolean;
+  };
+  counters?: {
+    messages?: number;
+    unread_messages?: number;
+  };
   resume?: {
     id?: string;
     title?: string;
     first_name?: string;
     last_name?: string;
+    middle_name?: string;
     age?: number;
     alternate_url?: string;
     area?: NamedId;
+    gender?: NamedId;
+    salary?: { amount?: number; currency?: string };
+    citizenship?: NamedId[];
+    total_experience?: { months?: number };
+    experience?: {
+      company?: string;
+      position?: string;
+      start?: string;
+      end?: string;
+    }[];
+    education?: {
+      level?: NamedId;
+      primary?: {
+        name?: string;
+        organization?: string;
+        result?: string;
+        year?: number;
+      }[];
+    };
+    skill_set?: string[];
   };
   vacancy?: {
     id?: string;
@@ -129,6 +177,7 @@ export interface NegotiationMessage {
   created_at?: string;
   text?: string;
   author?: { participant_type?: string };
+  viewed_by_me?: boolean;
 }
 
 export interface NegotiationMessagesResponse {

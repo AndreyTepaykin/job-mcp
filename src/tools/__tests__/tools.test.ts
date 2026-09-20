@@ -393,13 +393,31 @@ describe("ATS negotiations (token-gated)", () => {
   it("list_application_collections builds query and formats", async () => {
     process.env.HH_ACCESS_TOKEN = "t";
     mockHhGet.mockResolvedValueOnce({
-      collections: [{ id: "response", name: "Неразобранные", description: "inbox" }],
+      collections: [
+        {
+          id: "response",
+          name: "Неразобранные",
+          description: "Откликов не найдено.",
+          counters: { total: 3, with_updates: 1 },
+          sub_collections: [
+            {
+              id: "response_1",
+              name: "Подходят",
+              root_collection: "response",
+              counters: { total: 3, with_updates: 1 },
+            },
+          ],
+        },
+      ],
       employer_states: [{ id: "response", name: "Отклик" }],
     });
     const result = await handleListApplicationCollections({ vacancy_id: "123" });
     expect(lastUrl()).toBe("/negotiations?vacancy_id=123");
     expect(result).toContain("response");
     expect(result).toContain("Неразобранные");
+    expect(result).toContain("всего 3");
+    expect(result).toContain("с изменениями 1");
+    expect(result).not.toMatch(/Откликов не найдено/);
   });
 
   it("list_applications hits collection path with order_by", async () => {
@@ -409,7 +427,7 @@ describe("ATS negotiations (token-gated)", () => {
         {
           id: "9",
           employer_state: { id: "response", name: "Отклик" },
-          resume: { id: "abc", title: "Backend", first_name: "Ivan" },
+          resume: { id: "abc", title: "Backend", first_name: "Ivan", last_name: "Petrov" },
         },
       ],
       found: 1,
@@ -431,23 +449,214 @@ describe("ATS negotiations (token-gated)", () => {
     expect(result).toContain("resume_id=abc");
   });
 
+  it("list_applications resolves sub_collection by name", async () => {
+    process.env.HH_ACCESS_TOKEN = "t";
+    mockHhGet
+      .mockResolvedValueOnce({
+        collections: [
+          {
+            id: "response",
+            name: "Все неразобранные",
+            sub_collections: [
+              {
+                id: "response_107261719",
+                name: "Подходят",
+                root_collection: "response",
+                counters: { total: 9 },
+              },
+            ],
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        items: [{ id: "1", resume: { title: "A" } }],
+        found: 9,
+        pages: 1,
+        page: 0,
+        per_page: 2,
+      });
+    const result = await handleListApplications({
+      vacancy_id: "136826013",
+      sub_collection: "Подходят",
+      page: 0,
+      per_page: 2,
+    });
+    expect(mockHhGet.mock.calls[0]![0]).toContain("/negotiations?vacancy_id=136826013");
+    expect(mockHhGet.mock.calls[1]![0]).toContain("/negotiations/response_107261719?");
+    expect(result).toContain("9 найдено");
+  });
+
+  it("list_applications resolves bare sub-collection id", async () => {
+    process.env.HH_ACCESS_TOKEN = "t";
+    mockHhGet
+      .mockResolvedValueOnce({
+        collections: [
+          {
+            id: "response",
+            name: "Все неразобранные",
+            sub_collections: [
+              {
+                id: "response_107261719",
+                name: "Подходят",
+                root_collection: "response",
+              },
+            ],
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        items: [],
+        found: 0,
+        pages: 0,
+        page: 0,
+        per_page: 20,
+      });
+    await handleListApplications({
+      vacancy_id: "136826013",
+      sub_collection: "107261719",
+      page: 0,
+      per_page: 20,
+    });
+    expect(mockHhGet.mock.calls[1]![0]).toContain("/negotiations/response_107261719?");
+  });
+
+  it("list_applications unknown sub_collection enumerates available stages", async () => {
+    process.env.HH_ACCESS_TOKEN = "t";
+    mockHhGet.mockResolvedValueOnce({
+      collections: [
+        {
+          id: "response",
+          name: "Все неразобранные",
+          sub_collections: [
+            {
+              id: "response_107261719",
+              name: "Подходят",
+              root_collection: "response",
+            },
+          ],
+        },
+      ],
+    });
+    await expect(
+      handleListApplications({
+        vacancy_id: "136826013",
+        sub_collection: "НетТакого",
+        page: 0,
+        per_page: 20,
+      }),
+    ).rejects.toThrow(
+      /Подэтап воронки "НетТакого" не найден.*"Подходят" \(id response_107261719, в «Все неразобранные»\).*list_application_collections/,
+    );
+  });
+
+  it("list_applications scopes sub_collection when root_collection is boolean true", async () => {
+    process.env.HH_ACCESS_TOKEN = "t";
+    mockHhGet
+      .mockResolvedValueOnce({
+        collections: [
+          {
+            id: "response",
+            name: "Все неразобранные",
+            sub_collections: [
+              { id: "response_1", name: "Остальные", root_collection: true },
+            ],
+          },
+          {
+            id: "consider",
+            name: "Подумать",
+            sub_collections: [
+              { id: "consider_1", name: "Остальные", root_collection: true },
+            ],
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        items: [{ id: "42", resume: { title: "Dev" } }],
+        found: 1,
+        pages: 1,
+        page: 0,
+        per_page: 20,
+      });
+    const result = await handleListApplications({
+      vacancy_id: "136826013",
+      collection: "consider",
+      sub_collection: "Остальные",
+      page: 0,
+      per_page: 20,
+    });
+    expect(mockHhGet.mock.calls[1]![0]).toContain("/negotiations/consider_1?");
+    expect(result).toContain("Подумать");
+    expect(result).toContain("1 найдено");
+  });
+
+  it("list_applications with_updates_only filters client-side", async () => {
+    process.env.HH_ACCESS_TOKEN = "t";
+    mockHhGet.mockResolvedValueOnce({
+      items: [
+        { id: "1", has_updates: true, resume: { title: "A" } },
+        { id: "2", has_updates: false, resume: { title: "B" } },
+      ],
+      found: 90,
+      pages: 5,
+      page: 0,
+      per_page: 20,
+    });
+    const result = await handleListApplications({
+      vacancy_id: "123",
+      collection: "response",
+      with_updates_only: true,
+      page: 0,
+      per_page: 20,
+    });
+    expect(result).toContain("после фильтра 1 из 90");
+    expect(result).toContain("тема 1");
+    expect(result).not.toContain("тема 2");
+  });
+
   it("get_application and messages", async () => {
     process.env.HH_ACCESS_TOKEN = "t";
     mockHhGet.mockResolvedValueOnce({
       id: "9",
       employer_state: { name: "Отклик" },
-      resume: { id: "abc", title: "Dev" },
+      resume: { id: "abc", title: "Dev", last_name: "Ivanov", age: 30 },
+      counters: { messages: 2, unread_messages: 1 },
     });
     const app = await handleGetApplication({ id: "9" });
     expect(mockHhGet).toHaveBeenCalledWith("/negotiations/9");
     expect(app).toContain("Отклик");
+    expect(app).toContain("Сообщений: 2 (новых 1)");
 
     mockHhGet.mockResolvedValueOnce({
-      items: [{ text: "Hello", author: { participant_type: "employer" }, created_at: "2026-01-01" }],
+      items: [
+        {
+          text: "Hello",
+          author: { participant_type: "employer" },
+          created_at: "2026-01-01T12:00:00+0300",
+          viewed_by_me: true,
+        },
+      ],
+      found: 1,
+      page: 0,
+      pages: 1,
     });
-    const msgs = await handleGetApplicationMessages({ nid: "9" });
-    expect(mockHhGet).toHaveBeenCalledWith("/negotiations/9/messages");
+    const msgs = await handleGetApplicationMessages({ nid: "9", page: 0, per_page: 20 });
+    expect(mockHhGet).toHaveBeenCalledWith("/negotiations/9/messages?page=0&per_page=20");
     expect(msgs).toContain("Hello");
+    expect(msgs).toContain("работодатель");
+  });
+
+  it("get_application_messages paginates", async () => {
+    process.env.HH_ACCESS_TOKEN = "t";
+    mockHhGet.mockResolvedValueOnce({
+      items: [{ text: "a", author: { participant_type: "applicant" } }],
+      found: 23,
+      page: 0,
+      pages: 5,
+    });
+    const msgs = await handleGetApplicationMessages({ nid: "5569910826", page: 0, per_page: 5 });
+    expect(lastUrl()).toBe("/negotiations/5569910826/messages?page=0&per_page=5");
+    expect(msgs).toContain("страница 1 из 5, показано 1");
+    expect(msgs).toContain("Следующая страница: page=1");
   });
 
   it("get_negotiations_statistics and preferred order", async () => {

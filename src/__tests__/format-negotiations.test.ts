@@ -99,7 +99,8 @@ describe("fmt helpers", () => {
   });
 
   it("fmtDateTime", () => {
-    expect(fmtDateTime("2026-09-12T10:54:21+0300")).toMatch(/12\.09\.2026 10:54/);
+    expect(fmtDateTime("2026-09-12T10:54:21+0300")).toBe("12.09.2026 10:54");
+    expect(fmtDateTime("2026-09-12T07:54:21Z")).toBe("12.09.2026 10:54");
     expect(fmtDateTime(null)).toBe("—");
   });
 });

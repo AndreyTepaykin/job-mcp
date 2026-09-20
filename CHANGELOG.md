@@ -6,6 +6,8 @@ All notable changes to this project are documented here. This project adheres to
 ## [Unreleased]
 
 ### Fixed
+- `fmtDateTime` uses `Europe/Moscow` so hh.ru timestamps stay `DD.MM.YYYY HH:MM`
+  on UTC hosts (CI was showing `07:54` instead of `10:54`).
 - Manager phone, message-template email/SMS, and nested statistics (e.g. politeness
   index) no longer render as `[object Object]`.
 - **`get_vacancy_visitors`** reports pagination and `hidden_on_page` instead of

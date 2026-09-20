@@ -243,16 +243,25 @@ export function formatNamedIdList(items: NamedId[] | undefined, empty = "(пус
   return items.map((i) => `${i.id} — ${i.name}`).join("\n");
 }
 
-function pad2(n: number): string {
-  return String(n).padStart(2, "0");
-}
+const MOSCOW_DT = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Europe/Moscow",
+  day: "2-digit",
+  month: "2-digit",
+  year: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
 
-/** Compact local datetime: `12.09.2026 10:54`. */
+/** Compact Moscow datetime: `12.09.2026 10:54`. Independent of the host timezone. */
 export function fmtDateTime(value?: string | null): string {
   if (!value) return "—";
   const d = new Date(value);
   if (Number.isNaN(d.getTime())) return String(value);
-  return `${pad2(d.getDate())}.${pad2(d.getMonth() + 1)}.${d.getFullYear()} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  const parts = MOSCOW_DT.formatToParts(d);
+  const get = (type: Intl.DateTimeFormatPartTypes) =>
+    parts.find((p) => p.type === type)?.value ?? "";
+  return `${get("day")}.${get("month")}.${get("year")} ${get("hour")}:${get("minute")}`;
 }
 
 /** Russian duration: `2 г. 3 мес.` / `2 г.` / `3 мес.`. */

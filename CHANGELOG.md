@@ -5,6 +5,14 @@ All notable changes to this project are documented here. This project adheres to
 
 ## [Unreleased]
 
+### Fixed
+- Manager phone, message-template email/SMS, and nested statistics (e.g. politeness
+  index) no longer render as `[object Object]`.
+- **`get_vacancy_visitors`** reports pagination and `hidden_on_page` instead of
+  «140 / (пусто)» when hh.ru hides visitor resumes.
+- **`get_preferred_negotiations_order`** reads `order_type.id` / `order_type.name`
+  (`Лучшие (relevance)`).
+
 ## [2.2.2] - 2026-09-19
 
 ### Fixed

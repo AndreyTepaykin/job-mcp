@@ -239,13 +239,26 @@ export async function handleGetVacancyVisitors(
   if (params.raw) return JSON.stringify(result, null, 2);
   const data = result as {
     found?: number;
+    page?: number;
+    pages?: number;
+    hidden_on_page?: number;
     items?: { id?: string; last_visit?: string; resume?: { id?: string; title?: string } }[];
   };
   const items = data.items ?? [];
   const found = data.found ?? items.length;
-  if (!items.length) return `Посетителей: ${found}\n(пусто)`;
+  const page = (data.page ?? params.page ?? 0) + 1;
+  const pages = data.pages ?? 1;
+  const hidden = data.hidden_on_page ?? 0;
+  const hiddenBit = hidden ? ` · скрыто ${hidden}` : "";
+  const header = `Посетителей: ${found} (страница ${page} из ${pages}, показано ${items.length}${hiddenBit})`;
+  if (!items.length) {
+    const why = hidden
+      ? "\n(пусто — hh.ru скрыл посетителей на этой странице)"
+      : "\n(пусто)";
+    return `${header}${why}`;
+  }
   return (
-    `Посетителей: ${found}\n\n` +
+    `${header}\n\n` +
     items
       .map((v, i) => {
         const title = v.resume?.title ?? "—";

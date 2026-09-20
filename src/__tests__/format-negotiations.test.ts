@@ -5,6 +5,11 @@ import {
   formatNegotiationListItem,
   formatApplicationList,
   formatApplicationMessages,
+  formatPreferredOrder,
+  formatNegotiationsStatistics,
+  formatManager,
+  formatManagerListItem,
+  formatPhone,
   fmtAge,
   fmtMonths,
   fmtDateTime,
@@ -256,5 +261,50 @@ describe("formatApplicationMessages", () => {
       "9",
     );
     expect(out).not.toContain("Следующая страница");
+  });
+});
+
+describe("formatter notes from live sweep", () => {
+  it("formatPhone uses formatted / composed number, never [object Object]", () => {
+    expect(formatPhone({ formatted: "79295710948", city: "929", number: "5710948", country: "7" })).toBe(
+      "+79295710948",
+    );
+    expect(formatPhone({ country: "7", city: "495", number: "1234567" })).toBe("+74951234567");
+    expect(formatPhone("+7 495 123-45-67")).toBe("+7 495 123-45-67");
+  });
+
+  it("formatManager renders object phone", () => {
+    const m = {
+      id: "1",
+      full_name: "HR",
+      email: "hr@x.io",
+      phone: { formatted: "79295710948" },
+      manager_type: { id: "admin", name: "Админ" },
+    };
+    expect(formatManager(m)).toContain("Телефон: +79295710948");
+    expect(formatManager(m)).not.toContain("[object Object]");
+    expect(formatManagerListItem(m, 1)).toContain("+79295710948");
+  });
+
+  it("formatNegotiationsStatistics flattens nested politeness", () => {
+    const out = formatNegotiationsStatistics({
+      manager_statistics: {
+        received: 207,
+        politeness: { index: 76, index_change: 0, hint: "выше среднего" },
+      },
+    });
+    expect(out).toContain("received=207");
+    expect(out).toContain("index=76");
+    expect(out).toContain("hint=выше среднего");
+    expect(out).not.toContain("[object Object]");
+  });
+
+  it("formatPreferredOrder reads order_type.id/name", () => {
+    expect(formatPreferredOrder({ order_type: { id: "relevance", name: "Лучшие" } })).toBe(
+      "Предпочтительная сортировка: Лучшие (relevance)",
+    );
+    expect(formatPreferredOrder({ order_by: "created_at" })).toBe(
+      "Предпочтительная сортировка: created_at",
+    );
   });
 });

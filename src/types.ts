@@ -200,11 +200,20 @@ export interface NegotiationsHistory {
   items?: NegotiationsHistoryItem[];
 }
 
+export interface ManagerPhone {
+  formatted?: string;
+  country?: string;
+  city?: string;
+  number?: string;
+  comment?: string | null;
+}
+
 export interface EmployerManager {
   id: string;
   full_name?: string;
   email?: string;
-  phone?: string;
+  phone?: string | ManagerPhone;
+  additional_phone?: string | ManagerPhone;
   manager_type?: NamedId;
   is_main_contact_person?: boolean;
 }

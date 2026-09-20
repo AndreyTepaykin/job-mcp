@@ -666,10 +666,10 @@ describe("ATS negotiations (token-gated)", () => {
     expect(mockHhGet).toHaveBeenCalledWith("/employers/1740/negotiations_statistics");
     expect(stats).toContain("responses");
 
-    mockHhGet.mockResolvedValueOnce({ order_by: "relevance" });
+    mockHhGet.mockResolvedValueOnce({ order_type: { id: "relevance", name: "Лучшие" } });
     const order = await handleGetPreferredNegotiationsOrder({ vacancy_id: "123" });
     expect(mockHhGet).toHaveBeenCalledWith("/vacancies/123/preferred_negotiations_order");
-    expect(order).toContain("relevance");
+    expect(order).toBe("Предпочтительная сортировка: Лучшие (relevance)");
   });
 
   it("returns raw JSON when raw:true", async () => {
@@ -687,12 +687,21 @@ describe("employer ATS tools", () => {
     );
     process.env.HH_ACCESS_TOKEN = "t";
     mockHhGet.mockResolvedValueOnce({
-      items: [{ id: "5", full_name: "HR", email: "hr@x.io" }],
+      items: [
+        {
+          id: "5",
+          full_name: "HR",
+          email: "hr@x.io",
+          phone: { formatted: "79295710948", country: "7", city: "929", number: "5710948" },
+        },
+      ],
       found: 1,
     });
     const list = await handleListEmployerManagers({ employer_id: "1740", page: 0, per_page: 20 });
     expect(lastUrl()).toContain("/employers/1740/managers?");
     expect(list).toContain("HR");
+    expect(list).toContain("+79295710948");
+    expect(list).not.toContain("[object Object]");
 
     mockHhGet.mockResolvedValueOnce({ id: "5", full_name: "HR" });
     await handleGetEmployerManager({ employer_id: "1740", manager_id: "5", raw: true });
@@ -731,11 +740,16 @@ describe("employer ATS tools", () => {
     await handleListHiddenVacancies({ employer_id: "1740", page: 0, per_page: 20 });
     expect(lastUrl()).toContain("/vacancies/hidden");
 
-    mockHhGet.mockResolvedValueOnce({ id: "invite", name: "Invite", text: "Hi" });
+    mockHhGet.mockResolvedValueOnce({
+      mail: { text: "Здравствуйте! Позвоните, пожалуйста.", employer_state: "PHONE_INTERVIEW" },
+      sms: { text: "SMS body" },
+    });
     const tpl = await handleGetMessageTemplate({ template: "invite", topic_id: "9" });
     expect(lastUrl()).toContain("/message_templates/invite?");
     expect(lastUrl()).toContain("topic_id=9");
-    expect(tpl).toContain("Hi");
+    expect(tpl).toContain("Здравствуйте!");
+    expect(tpl).toContain("SMS body");
+    expect(tpl).not.toContain("[object Object]");
 
     mockHhGet.mockResolvedValueOnce({ items: [{ id: "1", name: "Offer" }] });
     const mails = await handleListMailTemplates({ employer_id: "1740" });
@@ -775,10 +789,25 @@ describe("vacancy extras + saved searches", () => {
     mockHhGet.mockResolvedValueOnce({
       items: [{ resume: { id: "r1", title: "Dev" }, last_visit: "2026-01-01" }],
       found: 1,
+      page: 0,
+      pages: 1,
+      per_page: 20,
     });
     const visitors = await handleGetVacancyVisitors({ vacancy_id: "1", page: 0, per_page: 20 });
     expect(lastUrl()).toContain("/vacancies/1/visitors?");
     expect(visitors).toContain("Dev");
+
+    mockHhGet.mockResolvedValueOnce({
+      items: [],
+      found: 140,
+      page: 0,
+      pages: 70,
+      per_page: 2,
+      hidden_on_page: 2,
+    });
+    const hidden = await handleGetVacancyVisitors({ vacancy_id: "1", page: 0, per_page: 2 });
+    expect(hidden).toContain("Посетителей: 140 (страница 1 из 70, показано 0 · скрыто 2)");
+    expect(hidden).toContain("скрыл посетителей");
 
     mockHhGet.mockResolvedValueOnce([{ id: "c1", name: "Условие" }]);
     const cond = await handleGetVacancyConditions();

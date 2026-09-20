@@ -248,12 +248,23 @@ export async function handleGetMessageTemplate(
     `/message_templates/${encodeURIComponent(params.template)}${qs ? `?${qs}` : ""}`,
   );
   if (params.raw) return JSON.stringify(result, null, 2);
-  const t = result as { id?: string; name?: string; text?: string; mail?: string };
+  const t = result as {
+    id?: string;
+    name?: string;
+    text?: string;
+    mail?: string | { text?: string };
+    sms?: string | { text?: string };
+  };
+  const bodyOf = (x?: string | { text?: string }) =>
+    typeof x === "string" ? x : x?.text?.trim() ? x.text : null;
   const lines = [
     `# Шаблон ${t.name ?? params.template}${t.id ? ` (id=${t.id})` : ""}`,
   ];
-  if (t.text) lines.push(`\n${t.text}`);
-  if (t.mail) lines.push(`\nEmail:\n${t.mail}`);
+  const text = bodyOf(t.text) ?? bodyOf(t.mail);
+  const sms = bodyOf(t.sms);
+  if (text) lines.push(`\n${text}`);
+  if (sms) lines.push(`\nSMS:\n${sms}`);
+  if (!text && !sms) lines.push("\n(пусто)");
   return lines.join("\n");
 }
 

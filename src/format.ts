@@ -537,16 +537,23 @@ export function formatNegotiationsHistory(data: NegotiationsHistory): string {
   return `${vac}История откликов (${items.length}):\n` + lines.join("\n");
 }
 
+function fmtStatValue(v: unknown): string {
+  if (v == null) return "—";
+  if (typeof v !== "object") return String(v);
+  if (Array.isArray(v)) return `${v.length} записей`;
+  const entries = Object.entries(v as Record<string, unknown>).filter(
+    ([, x]) => x != null && x !== "",
+  );
+  return entries.map(([k, x]) => `${k}=${fmtStatValue(x)}`).join(", ");
+}
+
 export function formatNegotiationsStatistics(data: unknown): string {
   if (data == null || typeof data !== "object") return String(data);
   const obj = data as Record<string, unknown>;
   const lines: string[] = ["Статистика откликов:"];
   for (const [k, v] of Object.entries(obj)) {
     if (v != null && typeof v === "object" && !Array.isArray(v)) {
-      const nested = Object.entries(v as Record<string, unknown>)
-        .map(([nk, nv]) => `${nk}=${nv}`)
-        .join(", ");
-      lines.push(`• ${k}: ${nested || JSON.stringify(v)}`);
+      lines.push(`• ${k}: ${fmtStatValue(v)}`);
     } else if (Array.isArray(v)) {
       lines.push(`• ${k}: ${v.length} записей`);
     } else {
@@ -558,15 +565,41 @@ export function formatNegotiationsStatistics(data: unknown): string {
 
 export function formatPreferredOrder(data: unknown): string {
   if (data == null || typeof data !== "object") return String(data);
-  const obj = data as { order_by?: string; preferred?: string; id?: string; name?: string };
+  const obj = data as {
+    order_by?: string;
+    preferred?: string;
+    id?: string;
+    name?: string;
+    order_type?: { id?: string; name?: string };
+  };
+  const ot = obj.order_type;
+  if (ot?.name && ot.id) return `Предпочтительная сортировка: ${ot.name} (${ot.id})`;
+  if (ot?.name || ot?.id) return `Предпочтительная сортировка: ${ot.name ?? ot.id}`;
   if (obj.order_by) return `Предпочтительная сортировка: ${obj.order_by}`;
   if (obj.preferred) return `Предпочтительная сортировка: ${obj.preferred}`;
   if (obj.id || obj.name) return `Предпочтительная сортировка: ${obj.id ?? obj.name}`;
   return JSON.stringify(data, null, 2);
 }
 
+export function formatPhone(
+  phone?: string | { formatted?: string; country?: string; city?: string; number?: string } | null,
+): string | null {
+  if (!phone) return null;
+  if (typeof phone === "string") return phone;
+  if (phone.formatted) {
+    const f = String(phone.formatted);
+    return f.startsWith("+") ? f : `+${f}`;
+  }
+  const parts = [phone.country, phone.city, phone.number].filter(Boolean);
+  return parts.length ? `+${parts.join("")}` : null;
+}
+
 export function formatManagerListItem(m: EmployerManager, idx: number): string {
-  const meta = [m.email, m.phone, m.manager_type?.name].filter(Boolean);
+  const meta = [
+    m.email,
+    formatPhone(m.phone) ?? formatPhone(m.additional_phone),
+    m.manager_type?.name,
+  ].filter(Boolean);
   const flag = m.is_main_contact_person ? " · основной контакт" : "";
   return `${idx}. ${m.full_name ?? "—"} (id=${m.id})${flag}${
     meta.length ? `\n   ${meta.join(" · ")}` : ""
@@ -589,7 +622,8 @@ export function formatManagerList(
 export function formatManager(m: EmployerManager): string {
   const lines: string[] = [`# ${m.full_name ?? "Менеджер"} (id=${m.id})`];
   if (m.email) lines.push(`Email: ${m.email}`);
-  if (m.phone) lines.push(`Телефон: ${m.phone}`);
+  const phone = formatPhone(m.phone) ?? formatPhone(m.additional_phone);
+  if (phone) lines.push(`Телефон: ${phone}`);
   if (m.manager_type?.name) lines.push(`Тип: ${m.manager_type.name}`);
   if (m.is_main_contact_person) lines.push("Основной контакт: да");
   return lines.join("\n");

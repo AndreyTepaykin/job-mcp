@@ -91,6 +91,7 @@ HTTP-режим stateless, по умолчанию слушает `127.0.0.1` с
 |----------|----------|-------------|
 | `HH_ACCESS_TOKEN` | нет | Bearer-токен OAuth 2.0. Нужен для резюме, ATS/откликов и employer-scoped endpoint'ов. |
 | `HH_USER_AGENT` | нет | Свой `HH-User-Agent` (hh.ru его требует). Рекомендуемый формат: `your-app/1.0 (you@example.com)`. |
+| `HH_MAX_SCAN_PAGES` | нет | Лимит страниц hh.ru при `list_applications(with_updates_only)` (по умолчанию 10). |
 | `HTTP_PORT` / `PORT` | нет | Порт HTTP-режима (по умолчанию 3000). HTTP включается только флагом `--http`. |
 | `HOST` | нет | Интерфейс привязки в HTTP-режиме (по умолчанию `127.0.0.1`). |
 | `HH_ALLOWED_HOSTS` | нет | Список разрешённых Host через запятую для HTTP-режима (по умолчанию loopback). |
@@ -129,7 +130,7 @@ HTTP-режим stateless, по умолчанию слушает `127.0.0.1` с
 | Инструмент | Описание | Токен? |
 |------|-------------|:------:|
 | `list_application_collections` | Воронка: счётчики по этапам и подэтапам + `with_updates`; ids подэтапов для `list_applications` | **да** |
-| `list_applications` | Список откликов: `collection` (по умолчанию `response`) или `sub_collection` (id/имя), `with_updates_only`, `page` / `per_page` / `order_by` | **да** |
+| `list_applications` | Список откликов: `collection` (по умолчанию `response`) или `sub_collection` (id/имя), `with_updates_only` (скан страниц, `page`/`per_page` — по отфильтрованным; лимит `HH_MAX_SCAN_PAGES`), `order_by`. `raw: true` — одна сырая страница без фильтра | **да** |
 | `get_application` | Полная карточка отклика (опыт, релевантность, этап, счётчики сообщений) — без платного `get_resume` | **да** |
 | `get_application_messages` | Переписка с пагинацией (`page` / `per_page`, max 50) | **да** |
 | `get_negotiations_statistics` | Статистика откликов по работодателю (`employer_id`) | **да** |

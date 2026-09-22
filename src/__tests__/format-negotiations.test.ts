@@ -216,9 +216,55 @@ describe("formatApplication / list item", () => {
       vacancyId: "136826013",
       collection: "response",
       onlyWithUpdates: true,
+      updatesScan: {
+        pagesScanned: 5,
+        capped: false,
+        exhausted: true,
+        filteredPage: 0,
+      },
     });
     expect(out).toContain("после фильтра 1 из 90");
+    expect(out).toContain("просмотрено 5 страниц");
     expect(out).toContain("фильтр: только отклики с изменениями");
+    expect(out).not.toContain("просмотр не завершён");
+  });
+
+  it("formatApplicationList capped scan omits (пусто) and marks incomplete", () => {
+    const out = formatApplicationList(
+      { items: [], found: 90, page: 0, pages: 5, per_page: 20 },
+      {
+        vacancyId: "136826013",
+        collection: "response",
+        onlyWithUpdates: true,
+        updatesScan: {
+          pagesScanned: 10,
+          capped: true,
+          exhausted: false,
+          filteredPage: 0,
+        },
+      },
+    );
+    expect(out).toContain("после фильтра 0 из 90");
+    expect(out).toContain("просмотр не завершён — есть ещё страницы");
+    expect(out).not.toContain("(пусто)");
+  });
+
+  it("formatApplicationList exhaustive empty allows (пусто)", () => {
+    const out = formatApplicationList(
+      { items: [], found: 90, page: 0, pages: 5, per_page: 20 },
+      {
+        vacancyId: "136826013",
+        collection: "response",
+        onlyWithUpdates: true,
+        updatesScan: {
+          pagesScanned: 5,
+          capped: false,
+          exhausted: true,
+          filteredPage: 0,
+        },
+      },
+    );
+    expect(out).toContain("(пусто)");
   });
 });
 

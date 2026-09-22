@@ -59,6 +59,9 @@ import {
   handleGetApplicationMessages,
   handleGetNegotiationsStatistics,
   handleGetPreferredNegotiationsOrder,
+  scanApplicationsWithUpdates,
+  getMaxScanPages,
+  DEFAULT_MAX_SCAN_PAGES,
 } from "../negotiations.js";
 import {
   handleGetAreas,
@@ -88,9 +91,11 @@ const mockHhGet = vi.mocked(hhGet);
 beforeEach(() => {
   vi.clearAllMocks();
   delete process.env.HH_ACCESS_TOKEN;
+  delete process.env.HH_MAX_SCAN_PAGES;
 });
 afterEach(() => {
   delete process.env.HH_ACCESS_TOKEN;
+  delete process.env.HH_MAX_SCAN_PAGES;
 });
 
 function lastUrl(): string {
@@ -589,12 +594,140 @@ describe("ATS negotiations (token-gated)", () => {
     expect(result).toContain("1 найдено");
   });
 
-  it("list_applications with_updates_only filters client-side", async () => {
+  it("list_applications with_updates_only scans pages for matches", async () => {
+    process.env.HH_ACCESS_TOKEN = "t";
+    mockHhGet
+      .mockResolvedValueOnce({
+        items: [
+          { id: "1", has_updates: false, resume: { title: "A" } },
+          { id: "2", has_updates: false, resume: { title: "B" } },
+        ],
+        found: 90,
+        pages: 3,
+        page: 0,
+        per_page: 50,
+      })
+      .mockResolvedValueOnce({
+        items: [
+          { id: "3", has_updates: true, resume: { title: "C" } },
+          { id: "4", has_updates: true, resume: { title: "D" } },
+        ],
+        found: 90,
+        pages: 3,
+        page: 1,
+        per_page: 50,
+      })
+      .mockResolvedValueOnce({
+        items: [{ id: "5", has_updates: false, resume: { title: "E" } }],
+        found: 90,
+        pages: 3,
+        page: 2,
+        per_page: 50,
+      });
+    const result = await handleListApplications({
+      vacancy_id: "123",
+      collection: "response",
+      with_updates_only: true,
+      page: 0,
+      per_page: 20,
+    });
+    expect(mockHhGet).toHaveBeenCalledTimes(3);
+    expect(String(mockHhGet.mock.calls[0]?.[0])).toContain("per_page=50");
+    expect(result).toContain("после фильтра 2 из 90");
+    expect(result).toContain("просмотрено 3 страницы");
+    expect(result).toContain("тема 3");
+    expect(result).toContain("тема 4");
+    expect(result).not.toContain("(пусто)");
+  });
+
+  it("list_applications with_updates_only exhaustive empty prints (пусто)", async () => {
+    process.env.HH_ACCESS_TOKEN = "t";
+    mockHhGet.mockResolvedValueOnce({
+      items: [
+        { id: "1", has_updates: false, resume: { title: "A" } },
+        { id: "2", has_updates: false, resume: { title: "B" } },
+      ],
+      found: 2,
+      pages: 1,
+      page: 0,
+      per_page: 50,
+    });
+    const result = await handleListApplications({
+      vacancy_id: "123",
+      collection: "response",
+      with_updates_only: true,
+      page: 0,
+      per_page: 20,
+    });
+    expect(result).toContain("после фильтра 0 из 2");
+    expect(result).toContain("(пусто)");
+  });
+
+  it("list_applications with_updates_only capped scan omits (пусто)", async () => {
+    process.env.HH_ACCESS_TOKEN = "t";
+    process.env.HH_MAX_SCAN_PAGES = "2";
+    mockHhGet
+      .mockResolvedValueOnce({
+        items: [{ id: "1", has_updates: false, resume: { title: "A" } }],
+        found: 90,
+        pages: 5,
+        page: 0,
+        per_page: 50,
+      })
+      .mockResolvedValueOnce({
+        items: [{ id: "2", has_updates: false, resume: { title: "B" } }],
+        found: 90,
+        pages: 5,
+        page: 1,
+        per_page: 50,
+      });
+    const result = await handleListApplications({
+      vacancy_id: "123",
+      collection: "response",
+      with_updates_only: true,
+      page: 0,
+      per_page: 20,
+    });
+    expect(mockHhGet).toHaveBeenCalledTimes(2);
+    expect(result).toContain("просмотр не завершён — есть ещё страницы");
+    expect(result).not.toContain("(пусто)");
+  });
+
+  it("list_applications with_updates_only page/per_page slice the filtered stream", async () => {
     process.env.HH_ACCESS_TOKEN = "t";
     mockHhGet.mockResolvedValueOnce({
       items: [
         { id: "1", has_updates: true, resume: { title: "A" } },
         { id: "2", has_updates: false, resume: { title: "B" } },
+        { id: "3", has_updates: true, resume: { title: "C" } },
+        { id: "4", has_updates: true, resume: { title: "D" } },
+        { id: "5", has_updates: true, resume: { title: "E" } },
+      ],
+      found: 5,
+      pages: 1,
+      page: 0,
+      per_page: 50,
+    });
+    const result = await handleListApplications({
+      vacancy_id: "123",
+      collection: "response",
+      with_updates_only: true,
+      page: 1,
+      per_page: 2,
+    });
+    expect(result).toContain("страница фильтра 2");
+    expect(result).toContain("тема 4");
+    expect(result).toContain("тема 5");
+    expect(result).not.toContain("тема 1");
+    expect(result).not.toContain("тема 3");
+  });
+
+  it("list_applications raw:true stays single-page and unfiltered", async () => {
+    process.env.HH_ACCESS_TOKEN = "t";
+    mockHhGet.mockResolvedValueOnce({
+      items: [
+        { id: "1", has_updates: false },
+        { id: "2", has_updates: true },
       ],
       found: 90,
       pages: 5,
@@ -605,12 +738,60 @@ describe("ATS negotiations (token-gated)", () => {
       vacancy_id: "123",
       collection: "response",
       with_updates_only: true,
+      raw: true,
       page: 0,
       per_page: 20,
     });
-    expect(result).toContain("после фильтра 1 из 90");
-    expect(result).toContain("тема 1");
-    expect(result).not.toContain("тема 2");
+    expect(mockHhGet).toHaveBeenCalledTimes(1);
+    expect(lastUrl()).toContain("per_page=20");
+    expect(lastUrl()).not.toContain("per_page=50");
+    const parsed = JSON.parse(result) as { items: { id: string }[] };
+    expect(parsed.items).toHaveLength(2);
+  });
+
+  it("getMaxScanPages defaults and validates", () => {
+    expect(getMaxScanPages({})).toBe(DEFAULT_MAX_SCAN_PAGES);
+    expect(getMaxScanPages({ HH_MAX_SCAN_PAGES: "3" })).toBe(3);
+    expect(getMaxScanPages({ HH_MAX_SCAN_PAGES: "0" })).toBe(DEFAULT_MAX_SCAN_PAGES);
+    expect(getMaxScanPages({ HH_MAX_SCAN_PAGES: "nope" })).toBe(DEFAULT_MAX_SCAN_PAGES);
+  });
+
+  it("scanApplicationsWithUpdates stops early once filtered page is full", async () => {
+    const fetchPage = vi
+      .fn()
+      .mockResolvedValueOnce({
+        items: Array.from({ length: 50 }, (_, i) => ({
+          id: String(i),
+          has_updates: true,
+          resume: { title: `T${i}` },
+        })),
+        found: 200,
+        pages: 4,
+        page: 0,
+        per_page: 50,
+      })
+      .mockResolvedValueOnce({
+        items: [{ id: "x", has_updates: true }],
+        found: 200,
+        pages: 4,
+        page: 1,
+        per_page: 50,
+      });
+
+    const scan = await scanApplicationsWithUpdates({
+      collection: "response",
+      vacancyId: "123",
+      filteredPage: 0,
+      filteredPerPage: 20,
+      maxScanPages: 10,
+      fetchPage,
+    });
+
+    expect(fetchPage).toHaveBeenCalledTimes(1);
+    expect(scan.items).toHaveLength(20);
+    expect(scan.exhausted).toBe(false);
+    expect(scan.capped).toBe(false);
+    expect(scan.hasMoreFiltered).toBe(true);
   });
 
   it("get_application and messages", async () => {

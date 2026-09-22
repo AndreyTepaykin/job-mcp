@@ -5,7 +5,17 @@ All notable changes to this project are documented here. This project adheres to
 
 ## [Unreleased]
 
+## [2.2.3] - 2026-09-22
+
 ### Fixed
+- **`list_applications` `with_updates_only`**: no longer filters a single upstream page
+  in memory (which could print `(пусто)` while unread applications sat on later pages).
+  When set, the tool scans collection pages (upstream `per_page=50`) and applies
+  `page` / `per_page` to the **filtered** stream. Headers report pages scanned; a capped
+  incomplete walk says `просмотр не завершён — есть ещё страницы` and never pretends the
+  inbox is empty. Cap: `HH_MAX_SCAN_PAGES` (default 10). `raw: true` remains one
+  unfiltered upstream page. hh.ru has no `order_by` that isolates `has_updates`, so the
+  scan is required regardless of sort.
 - `fmtDateTime` uses `Europe/Moscow` so hh.ru timestamps stay `DD.MM.YYYY HH:MM`
   on UTC hosts (CI was showing `07:54` instead of `10:54`).
 - Manager phone, message-template email/SMS, and nested statistics (e.g. politeness

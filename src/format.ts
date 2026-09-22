@@ -377,11 +377,56 @@ export function formatNegotiationListItem(n: NegotiationItem, idx: number): stri
   return lines.join("\n");
 }
 
+export interface UpdatesScanFormatMeta {
+  pagesScanned: number;
+  /** Stopped at HH_MAX_SCAN_PAGES before the last upstream page. */
+  capped: boolean;
+  /** Every upstream page was visited. */
+  exhausted: boolean;
+  hasMoreFiltered?: boolean;
+  /** 0-based page into the filtered stream. */
+  filteredPage?: number;
+}
+
 export interface FormatApplicationListOptions {
   vacancyId?: string;
   collection?: string;
   label?: string;
   onlyWithUpdates?: boolean;
+  updatesScan?: UpdatesScanFormatMeta;
+}
+
+/** `1 страница` / `2 страницы` / `5 страниц` for scan headers. */
+function fmtScannedPages(n: number): string {
+  const abs = Math.abs(n) % 100;
+  const last = abs % 10;
+  const word =
+    abs > 10 && abs < 20
+      ? "страниц"
+      : last === 1
+        ? "страница"
+        : last >= 2 && last <= 4
+          ? "страницы"
+          : "страниц";
+  return `${n} ${word}`;
+}
+
+function updatesFilterSummary(
+  itemsLength: number,
+  found: number,
+  scan?: UpdatesScanFormatMeta,
+): string {
+  const summary = `после фильтра ${itemsLength} из ${found}`;
+  if (!scan) return summary;
+
+  const parts: string[] = [`просмотрено ${fmtScannedPages(scan.pagesScanned)}`];
+  if (scan.filteredPage != null && scan.filteredPage > 0) {
+    parts.unshift(`страница фильтра ${scan.filteredPage + 1}`);
+  }
+  if (scan.capped) {
+    parts.push("просмотр не завершён — есть ещё страницы");
+  }
+  return `${summary} (${parts.join("; ")})`;
 }
 
 export function formatApplicationList(
@@ -400,20 +445,38 @@ export function formatApplicationList(
     header =
       `Отклики по вакансии ${options.vacancyId} — ${label} [${collection}]: ` +
       (options.onlyWithUpdates
-        ? `после фильтра ${items.length} из ${found} (страница ${page} из ${pages})`
+        ? updatesFilterSummary(items.length, found, options.updatesScan)
         : `${found} найдено (страница ${page} из ${pages}, показано ${items.length})`);
   } else {
     header = options.onlyWithUpdates
-      ? `Найдено откликов: после фильтра ${items.length} из ${found} (страница ${page} из ${pages})`
+      ? `Найдено откликов: ${updatesFilterSummary(items.length, found, options.updatesScan)}`
       : paginationHeader("откликов", result);
   }
 
   const note = options.onlyWithUpdates
     ? "\n(фильтр: только отклики с изменениями от соискателя)"
     : "";
-  if (!items.length) return `${header}${note}\n(пусто)`;
+
+  // (пусто) only after an exhaustive scan (or when not scanning). A capped
+  // zero-hit must not read as "inbox clear".
+  const allowEmptyMarker =
+    !options.onlyWithUpdates ||
+    !options.updatesScan ||
+    (options.updatesScan.exhausted && !options.updatesScan.capped);
+
+  if (!items.length) {
+    return allowEmptyMarker ? `${header}${note}\n(пусто)` : `${header}${note}`;
+  }
+
+  const nextHint =
+    options.onlyWithUpdates && options.updatesScan?.hasMoreFiltered
+      ? `\n\nСледующая страница фильтра: page=${(options.updatesScan.filteredPage ?? 0) + 1}`
+      : "";
+
   return (
-    `${header}${note}\n\n` + items.map((n, i) => formatNegotiationListItem(n, i + 1)).join("\n\n")
+    `${header}${note}\n\n` +
+    items.map((n, i) => formatNegotiationListItem(n, i + 1)).join("\n\n") +
+    nextHint
   );
 }
 

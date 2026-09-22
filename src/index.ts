@@ -262,8 +262,9 @@ const TOOLS: ToolDef[] = [
     name: "list_applications",
     description:
       "List applications for a vacancy by collection or sub_collection (id/name), with optional " +
-      "with_updates_only filter, page/per_page/order_by. Defaults collection to response. " +
-      "Requires HH_ACCESS_TOKEN.",
+      "with_updates_only (scans collection pages for has_updates; page/per_page are the filtered " +
+      "stream; capped by HH_MAX_SCAN_PAGES), page/per_page/order_by. raw:true returns one " +
+      "unfiltered upstream page. Defaults collection to response. Requires HH_ACCESS_TOKEN.",
     schema: listApplicationsSchema.shape,
     handler: handleListApplications,
   },

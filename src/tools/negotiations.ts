@@ -123,8 +123,25 @@ export const listApplicationsSchema = z.object({
         "see list_application_collections.",
     ),
   vacancy_id: vacancyId.describe("Vacancy ID"),
-  page: z.number().int().min(0).default(0).describe("Page number (0-based)"),
-  per_page: z.number().int().min(1).max(50).default(20).describe("Results per page"),
+  page: z
+    .number()
+    .int()
+    .min(0)
+    .default(0)
+    .describe(
+      "Page number (0-based). With with_updates_only, pages the filtered match stream " +
+        "(not a single hh.ru API page).",
+    ),
+  per_page: z
+    .number()
+    .int()
+    .min(1)
+    .max(50)
+    .default(20)
+    .describe(
+      "Results per page. With with_updates_only, size of each filtered page " +
+        "(scan uses up to 50 items per upstream request).",
+    ),
   order_by: z
     .string()
     .optional()
@@ -136,10 +153,139 @@ export const listApplicationsSchema = z.object({
     .optional()
     .default(false)
     .describe(
-      "If true, keep only items with has_updates after fetch. Header shows filtered/total split.",
+      "If true, return only items with has_updates by scanning collection pages " +
+        "(capped by HH_MAX_SCAN_PAGES, default 10). page/per_page apply to the " +
+        "filtered stream. raw:true still returns one unfiltered upstream page.",
     ),
   raw: rawFlag,
 });
+
+/** Default / documented cap for with_updates_only collection walks. */
+export const DEFAULT_MAX_SCAN_PAGES = 10;
+
+/** Upstream page size while scanning for has_updates (hh.ru max). */
+const SCAN_API_PER_PAGE = 50;
+
+/** Resolve HH_MAX_SCAN_PAGES; invalid/empty → default. */
+export function getMaxScanPages(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.HH_MAX_SCAN_PAGES;
+  if (raw == null || String(raw).trim() === "") return DEFAULT_MAX_SCAN_PAGES;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 1) return DEFAULT_MAX_SCAN_PAGES;
+  return Math.floor(n);
+}
+
+function collectionQuery(
+  vacancyId: string,
+  page: number,
+  perPage: number,
+  orderBy?: string,
+): string {
+  const query = new URLSearchParams();
+  query.set("vacancy_id", vacancyId);
+  query.set("page", String(page));
+  query.set("per_page", String(perPage));
+  if (orderBy) query.set("order_by", orderBy);
+  return query.toString();
+}
+
+export interface UpdatesScanResult {
+  items: NegotiationItem[];
+  /** Collection `found` from the last upstream page. */
+  found: number;
+  pagesScanned: number;
+  /** All upstream pages were visited. */
+  exhausted: boolean;
+  /** Stopped because HH_MAX_SCAN_PAGES was hit before the last upstream page. */
+  capped: boolean;
+  filteredPage: number;
+  filteredPerPage: number;
+  /** More filtered matches may exist after this page. */
+  hasMoreFiltered: boolean;
+}
+
+/**
+ * Walk upstream pages and collect has_updates items so page/per_page address
+ * the filtered stream. hh.ru has no order_by that isolates has_updates.
+ */
+export async function scanApplicationsWithUpdates(opts: {
+  collection: string;
+  vacancyId: string;
+  orderBy?: string;
+  filteredPage: number;
+  filteredPerPage: number;
+  maxScanPages?: number;
+  fetchPage?: (path: string) => Promise<unknown>;
+}): Promise<UpdatesScanResult> {
+  const maxScanPages = opts.maxScanPages ?? getMaxScanPages();
+  const fetchPage = opts.fetchPage ?? hhGet;
+  const skipTarget = opts.filteredPage * opts.filteredPerPage;
+  const matched: NegotiationItem[] = [];
+  let skipped = 0;
+  let pagesScanned = 0;
+  let found = 0;
+  let capped = false;
+  let exhausted = false;
+  let sawExtraMatch = false;
+
+  for (let apiPage = 0; apiPage < maxScanPages; apiPage++) {
+    const qs = collectionQuery(
+      opts.vacancyId,
+      apiPage,
+      SCAN_API_PER_PAGE,
+      opts.orderBy,
+    );
+    const result = (await fetchPage(
+      `/negotiations/${encodeURIComponent(opts.collection)}?${qs}`,
+    )) as SearchResult<NegotiationItem>;
+
+    pagesScanned++;
+    if (typeof result.found === "number") found = result.found;
+    const apiPages = result.pages ?? 1;
+
+    for (const item of result.items ?? []) {
+      if (!item.has_updates) continue;
+      if (skipped < skipTarget) {
+        skipped++;
+        continue;
+      }
+      if (matched.length < opts.filteredPerPage) {
+        matched.push(item);
+      } else {
+        sawExtraMatch = true;
+      }
+    }
+
+    if (apiPage + 1 >= apiPages) {
+      exhausted = true;
+      break;
+    }
+
+    // Enough for this filtered page — stop; more upstream pages may still hold matches.
+    if (matched.length >= opts.filteredPerPage && skipped >= skipTarget) {
+      break;
+    }
+  }
+
+  if (!exhausted && pagesScanned >= maxScanPages) {
+    capped = true;
+  }
+
+  const filled = matched.length >= opts.filteredPerPage;
+  const hasMoreFiltered =
+    sawExtraMatch || (filled && !exhausted) || (capped && filled);
+
+  return {
+    items: matched,
+    found,
+    pagesScanned,
+    exhausted,
+    capped,
+    filteredPage: opts.filteredPage,
+    filteredPerPage: opts.filteredPerPage,
+    hasMoreFiltered,
+  };
+}
 
 export async function handleListApplications(
   params: z.infer<typeof listApplicationsSchema>,
@@ -160,27 +306,61 @@ export async function handleListApplications(
     collection = collection ?? "response";
   }
 
-  const query = new URLSearchParams();
-  query.set("vacancy_id", params.vacancy_id);
-  query.set("page", String(params.page ?? 0));
-  query.set("per_page", String(params.per_page ?? 20));
-  if (params.order_by) query.set("order_by", params.order_by);
+  const page = params.page ?? 0;
+  const perPage = params.per_page ?? 20;
+
+  // raw: one untouched upstream page (no client filter, no multi-page scan).
+  if (params.raw) {
+    const qs = collectionQuery(params.vacancy_id, page, perPage, params.order_by);
+    const result = await hhGet(
+      `/negotiations/${encodeURIComponent(collection)}?${qs}`,
+    );
+    return JSON.stringify(result, null, 2);
+  }
+
+  if (params.with_updates_only === true) {
+    const scan = await scanApplicationsWithUpdates({
+      collection,
+      vacancyId: params.vacancy_id,
+      orderBy: params.order_by,
+      filteredPage: page,
+      filteredPerPage: perPage,
+    });
+
+    return formatApplicationList(
+      {
+        items: scan.items,
+        found: scan.found,
+        page: scan.filteredPage,
+        pages: 1,
+        per_page: scan.filteredPerPage,
+      },
+      {
+        vacancyId: params.vacancy_id,
+        collection,
+        label,
+        onlyWithUpdates: true,
+        updatesScan: {
+          pagesScanned: scan.pagesScanned,
+          capped: scan.capped,
+          exhausted: scan.exhausted,
+          hasMoreFiltered: scan.hasMoreFiltered,
+          filteredPage: scan.filteredPage,
+        },
+      },
+    );
+  }
+
+  const qs = collectionQuery(params.vacancy_id, page, perPage, params.order_by);
   const result = (await hhGet(
-    `/negotiations/${encodeURIComponent(collection)}?${query.toString()}`,
+    `/negotiations/${encodeURIComponent(collection)}?${qs}`,
   )) as SearchResult<NegotiationItem>;
 
-  if (params.raw) return JSON.stringify(result, null, 2);
-
-  const onlyWithUpdates = params.with_updates_only === true;
-  const filtered: SearchResult<NegotiationItem> = onlyWithUpdates
-    ? { ...result, items: (result.items ?? []).filter((it) => it.has_updates) }
-    : result;
-
-  return formatApplicationList(filtered, {
+  return formatApplicationList(result, {
     vacancyId: params.vacancy_id,
     collection,
     label,
-    onlyWithUpdates,
+    onlyWithUpdates: false,
   });
 }
 

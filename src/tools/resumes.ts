@@ -14,6 +14,14 @@ import {
   formatSavedResumeSearchList,
   formatSavedResumeSearch,
 } from "../format.js";
+import {
+  formatCacheNote,
+  readResumeCache,
+  writeResumeCache,
+} from "../resumeCache.js";
+import { appendLedger } from "../requestLog.js";
+import { fetchResumeQuota, formatQuotaLine } from "../quota.js";
+import { HhAccessError } from "../hhErrors.js";
 
 const rawFlag = z
   .boolean()
@@ -24,6 +32,41 @@ const rawFlag = z
 const resumeId = z
   .string()
   .regex(/^[a-zA-Z0-9_-]+$/, "resume_id must be an hh.ru resume id");
+
+const topicId = z
+  .string()
+  .regex(/^\d+$/)
+  .optional()
+  .describe(
+    "Negotiation (отклик) topic id the resume came through. Supplying it reads the " +
+      "resume in the context of your own response instead of the resume database.",
+  );
+
+const vacancyId = z
+  .string()
+  .regex(/^\d+$/)
+  .optional()
+  .describe("Vacancy id the negotiation belongs to. Used together with topic_id.");
+
+export function buildResumePath(
+  resume_id: string,
+  topic_id?: string,
+  vacancy_id?: string,
+): { path: string; warning?: string } {
+  const query = new URLSearchParams();
+  if (topic_id) query.set("topic_id", topic_id);
+  if (vacancy_id && topic_id) query.set("vacancy_id", vacancy_id);
+  let warning: string | undefined;
+  if (vacancy_id && !topic_id) {
+    warning =
+      "vacancy_id ignored without topic_id — unscoped resume database read";
+  }
+  const suffix = query.size > 0 ? `?${query.toString()}` : "";
+  return {
+    path: `/resumes/${encodeURIComponent(resume_id)}${suffix}`,
+    warning,
+  };
+}
 
 export const searchResumesSchema = z.object({
   text: z.string().optional().describe("Search keywords (skills, job title, etc.)"),
@@ -63,16 +106,126 @@ export async function handleSearchResumes(
 
 export const getResumeSchema = z.object({
   resume_id: resumeId.describe("Resume ID"),
+  topic_id: topicId,
+  vacancy_id: vacancyId,
+  no_cache: z
+    .boolean()
+    .optional()
+    .default(false)
+    .describe("Skip disk cache and force a fresh read."),
   raw: rawFlag,
 });
+
+export interface FetchResumeResult {
+  payload: unknown;
+  path: string;
+  cached: boolean;
+  fetchedAt?: number;
+  warning?: string;
+}
+
+/** Shared fetch used by get_resume and batch tools. */
+export async function fetchResume(opts: {
+  resume_id: string;
+  topic_id?: string;
+  vacancy_id?: string;
+  no_cache?: boolean;
+  /** Force gated budget even for scoped reads (batch tools). */
+  forceGated?: boolean;
+}): Promise<FetchResumeResult> {
+  const { path, warning } = buildResumePath(
+    opts.resume_id,
+    opts.topic_id,
+    opts.vacancy_id,
+  );
+  if (warning) {
+    console.error(`[hh-mcp] ${warning}`);
+  }
+
+  if (!opts.no_cache) {
+    const hit = readResumeCache({
+      resumeId: opts.resume_id,
+      topicId: opts.topic_id,
+      vacancyId: opts.topic_id ? opts.vacancy_id : undefined,
+    });
+    if (hit) {
+      appendLedger({
+        resume_id: opts.resume_id,
+        topic_id: opts.topic_id,
+        status: "cached",
+      });
+      return {
+        payload: hit.payload,
+        path: hit.path,
+        cached: true,
+        fetchedAt: hit.fetchedAt,
+        warning,
+      };
+    }
+  }
+
+  const t0 = Date.now();
+  try {
+    const payload = await hhGet(path, {
+      cost: opts.forceGated ? "gated" : undefined,
+      resumeId: opts.resume_id,
+      topicId: opts.topic_id,
+    });
+    writeResumeCache({
+      resumeId: opts.resume_id,
+      topicId: opts.topic_id,
+      vacancyId: opts.topic_id ? opts.vacancy_id : undefined,
+      pathUsed: path,
+      payload,
+    });
+    appendLedger({
+      resume_id: opts.resume_id,
+      topic_id: opts.topic_id,
+      status: "ok",
+      ms: Date.now() - t0,
+    });
+    return { payload, path, cached: false, warning };
+  } catch (err) {
+    const kind =
+      err instanceof HhAccessError ? err.kind : "failed";
+    appendLedger({
+      resume_id: opts.resume_id,
+      topic_id: opts.topic_id,
+      status: kind === "captcha" ? "captcha" : "failed",
+      kind: typeof kind === "string" ? kind : undefined,
+      ms: Date.now() - t0,
+      request_id: err instanceof HhAccessError ? err.requestId : undefined,
+    });
+    throw err;
+  }
+}
 
 export async function handleGetResume(
   params: z.infer<typeof getResumeSchema>,
 ): Promise<string> {
   requireToken(RESUME_ACCESS_NOTE);
-  const result = await hhGet(`/resumes/${encodeURIComponent(params.resume_id)}`);
-  if (params.raw) return JSON.stringify(result, null, 2);
-  return formatResume(result as Resume);
+  const result = await fetchResume({
+    resume_id: params.resume_id,
+    topic_id: params.topic_id,
+    vacancy_id: params.vacancy_id,
+    no_cache: params.no_cache,
+  });
+
+  if (params.raw) {
+    if (result.warning) {
+      console.error(`[hh-mcp] ${result.warning}`);
+    }
+    return JSON.stringify(result.payload, null, 2);
+  }
+
+  const notes: string[] = [];
+  if (result.warning) notes.push(result.warning);
+  if (result.cached && result.fetchedAt) notes.push(formatCacheNote(result.fetchedAt));
+  const quota = await fetchResumeQuota().catch(() => null);
+  if (quota) notes.push(formatQuotaLine(quota));
+
+  const body = formatResume(result.payload as Resume);
+  return notes.length ? `${notes.join(" · ")}\n${body}` : body;
 }
 
 export const getResumeNegotiationsHistorySchema = z.object({

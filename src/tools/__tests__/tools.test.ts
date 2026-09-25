@@ -92,6 +92,13 @@ beforeEach(() => {
   vi.clearAllMocks();
   delete process.env.HH_ACCESS_TOKEN;
   delete process.env.HH_MAX_SCAN_PAGES;
+  process.env.HH_RESUME_MIN_INTERVAL_MS = "0";
+  process.env.HH_RESUME_MAX_CONCURRENCY = "5";
+  process.env.HH_BUDGET_FILE = "off";
+  process.env.HH_CACHE_TTL_MS = "0";
+  process.env.HH_QUOTA_CHECK = "off";
+  process.env.HH_LEDGER_FILE = "off";
+  process.env.HH_LOG_DIR = "off";
 });
 afterEach(() => {
   delete process.env.HH_ACCESS_TOKEN;
@@ -270,8 +277,26 @@ describe("resumes (token-gated)", () => {
     process.env.HH_ACCESS_TOKEN = "t";
     mockHhGet.mockResolvedValueOnce({ id: "abc123", title: "Backend Dev" });
     const result = await handleGetResume({ resume_id: "abc123", raw: true });
-    expect(mockHhGet).toHaveBeenCalledWith("/resumes/abc123");
+    expect(mockHhGet).toHaveBeenCalledWith(
+      "/resumes/abc123",
+      expect.objectContaining({ resumeId: "abc123" }),
+    );
     expect(JSON.parse(result).title).toBe("Backend Dev");
+  });
+
+  it("get_resume passes topic_id and vacancy_id", async () => {
+    process.env.HH_ACCESS_TOKEN = "t";
+    mockHhGet.mockResolvedValueOnce({ id: "abc123", title: "Backend Dev" });
+    await handleGetResume({
+      resume_id: "abc123",
+      topic_id: "5586031291",
+      vacancy_id: "136230668",
+      raw: true,
+    });
+    expect(mockHhGet).toHaveBeenCalledWith(
+      "/resumes/abc123?topic_id=5586031291&vacancy_id=136230668",
+      expect.any(Object),
+    );
   });
 });
 
@@ -1028,7 +1053,7 @@ describe("vacancy extras + saved searches", () => {
 
 describe("tool registry", () => {
   it("exposes 52 tools", () => {
-    expect(TOOL_COUNT).toBe(52);
+    expect(TOOL_COUNT).toBe(55);
   });
 });
 

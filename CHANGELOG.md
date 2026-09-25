@@ -5,6 +5,52 @@ All notable changes to this project are documented here. This project adheres to
 
 ## [Unreleased]
 
+## [2.2.4] - 2026-09-25
+
+### Added
+- **`get_resume` `topic_id` / `vacancy_id`**: scoped reads via
+  `/resumes/{id}?topic_id=&vacancy_id=` (hh.ru marks the negotiation viewed when
+  `topic_id` is present; OpenAPI documents this in the method description even
+  though the formal parameter list omits it). Unscoped behaviour is unchanged.
+- **Batch tools** `get_resumes` and `collect_vacancy_resumes` — sequential paced
+  resume reads with `max_wait_ms` (cap 110s for DSH's 120s tool timeout), captcha
+  stop, cache, manifest/csv export.
+- **Resume-view budget**: `HH_RESUME_MAX_CONCURRENCY` (default 1),
+  `HH_RESUME_MIN_INTERVAL_MS` (default 1500), optional shared lock file
+  `HH_BUDGET_FILE` across processes on one host.
+- **Captcha circuit breaker** with cooldown ladder (`HH_CAPTCHA_COOLDOWN_MS`,
+  `HH_CAPTCHA_COOLDOWN_MAX_MS`, `HH_CAPTCHA_RETRY_S`); fail-fast while open.
+- **Disk cache** for resume payloads (`HH_CACHE_DIR`, `HH_CACHE_TTL_MS`,
+  `no_cache` override).
+- **Honest 403 classification** (`HhAccessError`): `captcha` / `quota` / `scope` /
+  `unknown` with structured `{ hh: { kind, request_id, … } }` and Russian pause
+  instructions — no longer claims "token lacks required scope" for captcha.
+- **Quota line** on resume reads (informational; `HH_QUOTA_CHECK=off` to disable).
+  Observed 2026-09-25: manager `resume_view` counter can stay at `spend: 0` after
+  successful views — never treat it as the captcha gate.
+- **Ledger / JSONL logs**: `HH_LEDGER_FILE`, `HH_LOG_DIR`; tool `hh_usage_report`.
+- **Tool surface filter**: `HH_TOOLS` / `HH_TOOLS_EXCLUDE` and CLI `--tools` /
+  `--tools-exclude` (names + groups, case-insensitive). Default surface is now
+  **55** tools (52 + 3). Suggested triage profile:
+  `HH_TOOLS=negotiations,resumes,batch,validate_token,diagnostics`.
+- `/health` exposes `resumeBudget`, `captchaBreaker`, effective tool count.
+
+### Changed
+- Default gated resume pacing is slower than the old global 5 req/s (restore old
+  aggressiveness with `HH_RESUME_MIN_INTERVAL_MS=0` + `HH_RESUME_MAX_CONCURRENCY=5`
+  — unsupported against captcha).
+- `get_application` prints a ready `get_resume … topic_id=… vacancy_id=…` hint.
+
+### Task 0 (mechanism) — no live token on this host
+- OpenAPI `get-resume` description explicitly requires `topic_id` to mark a
+  negotiation as viewed; examples use `?topic_id=`. Formal `parameters` list does
+  not declare `topic_id`/`vacancy_id`, but both are empirically accepted
+  (incident 2026-09-24: scoped bulk script, 166 resumes, zero captcha at 1200 ms).
+- Live paired plain-vs-scoped rate experiment was **not** re-run here (no
+  `HH_ACCESS_TOKEN` / DeepSeekHarness deployment on this machine). Design treats
+  unscoped `/resumes/{id}` as gated and scoped `?topic_id=` as normal; batch tools
+  still force the gated budget for safety.
+
 ## [2.2.3] - 2026-09-22
 
 ### Fixed

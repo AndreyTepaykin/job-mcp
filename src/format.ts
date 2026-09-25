@@ -556,6 +556,15 @@ export function formatApplication(n: NegotiationItem, opts: { vacancyId?: string
     );
   }
 
+  if (r.id) {
+    const vac = n.vacancy?.id ?? opts.vacancyId;
+    lines.push(
+      `(полное резюме: get_resume resume_id=${r.id} topic_id=${n.id}` +
+        (vac ? ` vacancy_id=${vac}` : "") +
+        `)`,
+    );
+  }
+
   lines.push("", `Переписка: get_application_messages(nid="${n.id}")`);
   return lines.join("\n");
 }

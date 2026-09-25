@@ -183,6 +183,9 @@ describe("formatApplication / list item", () => {
     expect(out).toContain("Навыки: сантехника, сварка");
     expect(out).toContain('Переписка: get_application_messages(nid="5569910826")');
     expect(out).toContain("Резюме: Слесарь (id=e36692ae)");
+    expect(out).toContain(
+      "(полное резюме: get_resume resume_id=e36692ae topic_id=5569910826 vacancy_id=136826013)",
+    );
   });
 
   it("formatApplication omits optional blocks when absent", () => {

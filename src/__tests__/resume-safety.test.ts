@@ -46,6 +46,18 @@ describe("hhErrors / captcha classification", () => {
     });
   });
 
+  it("classifies oauth bad_authorization as auth, not scope", () => {
+    const body = JSON.stringify({
+      errors: [{ type: "oauth", value: "bad_authorization" }],
+      request_id: "rq-oauth",
+    });
+    const err = accessErrorFrom403(body);
+    expect(err.kind).toBe("auth");
+    expect(err.message).toMatch(/токен недействителен/);
+    expect(err.message).toMatch(/bad_authorization/);
+    expect(err.message).not.toMatch(/scope/);
+  });
+
   it("hedges unparseable 403 as unknown", () => {
     expect(classify403("<<<not-json").kind).toBe("unknown");
   });

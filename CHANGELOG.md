@@ -5,6 +5,70 @@ All notable changes to this project are documented here. This project adheres to
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-09-30
+
+Fixes from the 2026-09-29 incident review (captcha on the 31st read of a
+30-reads-in-49-seconds burst, five silent paid unscoped reads, five transient 404s).
+
+### Breaking
+- **New row/ledger statuses** — parsers matching on `ok`/`failed` must be updated:
+  - reads without `topic_id` are `unscoped` (was `ok`) in `get_resumes` rows and
+    in the ledger;
+  - a resume read that returns 404 twice is `not_found` (was `failed`);
+  - `get_resumes` can also return `skipped` (with `require_topic: true`).
+- **`get_resumes` validates `topics`**: a key that is not in `resume_ids`, or a
+  non-numeric topic id, fails the whole call before any network request (was: the
+  id was silently read unscoped from the paid database).
+- `hh_usage_report`: `gatedReadsToday`/`gatedReads7d` no longer count cache hits;
+  captcha is counted once per `request_id`, with `breaker.open` reported separately
+  as `breakerOpens`.
+- `collect_vacancy_resumes` cursor format changed to id-based (old `{offset}`
+  cursors are still accepted).
+
+### Added
+- `get_resumes`: `items: [{resume_id, topic_id, vacancy_id?}]` (preferred input),
+  `require_topic`, `out_dir` (writes `raw/<resume_id>__<topic_id>.json`,
+  `manifest.json`, `negotiations.csv`; existing valid files are reused without a
+  network read), `files` list in raw output, `counts.unscoped` with a header
+  warning, per-row `error_fields` (`status, kind, value, type, request_id,
+  fallback_url, retry_after_s`).
+- **Sliding-window limiter** for gated reads: `HH_RESUME_MAX_PER_WINDOW` (default
+  20) per `HH_RESUME_WINDOW_MS` (default 60000), shared across instances. Batch
+  tools stop with `stoppedForWindow` + cursor instead of sleeping past
+  `max_wait_ms`.
+- **Recovery mode** after a captcha (`HH_CAPTCHA_RECOVERY_MS`, default 600000;
+  `HH_CAPTCHA_RECOVERY_STEP_MS`, default 5000): interval ×2 and window ÷2 for the
+  next 10 reads; ledger rows carry `recovery: true`.
+- **404 retry** for resume reads: one paced retry (through the breaker and a fresh
+  gated slot); `HhNotFoundError` never written to cache.
+- `hh_usage_report`: `unscoped`, `notFound`, `retried`, `perHour`,
+  `cacheMisses`, `failedByStatus`, `breakerDenied`, `coverage`, cache stats,
+  last known quota, breaker `lastWriter`/recovery.
+- Ledger rows for failures carry `http_status`, `attempt`, `retry`.
+- `HH_API_BASE_URL` to point the client at a mock server.
+- `HH_QUOTA_PATH_TTL_MS`: the working quota endpoint is remembered; failed probes
+  are logged as `quota.path.probe` events instead of request errors.
+- Identical concurrent resume reads are coalesced into one network call.
+
+### Fixed
+- **Breaker desync between instances**: shared state is merged monotonically
+  (`openUntil` never decreases; a `closed` write cannot erase another instance's
+  cooldown); the half-open probe is shared (first instance wins); fast-fail errors
+  keep the original `fallback_url` / `request_id`.
+- Retries of 429/5xx/timeouts re-check the breaker and re-take the gated slot on
+  every attempt (they used to bypass both).
+- A half-open probe that ended in a non-captcha error no longer leaves the breaker
+  stuck in "probe in flight".
+- `get_resume` `raw: true` now includes `hh_mcp_warning` / `hh_mcp_scope` for
+  unscoped reads instead of only logging to stderr.
+- `collect_vacancy_resumes`: deterministic order (created_at, id), deduped listing
+  (`skipped_duplicates`), empty/corrupt raw files are re-read, failures are kept in
+  the manifest.
+- 403 scope/unknown messages include `errors[].value`, `type`, `request_id`.
+- 403 with `type: oauth` (e.g. `bad_authorization`) is classified as `auth` —
+  invalid/expired/revoked token — instead of "possible missing OAuth scope".
+- Bearer tokens are redacted from log/ledger text fields.
+
 ## [2.2.4] - 2026-09-25
 
 ### Added

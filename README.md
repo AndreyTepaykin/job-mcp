@@ -94,14 +94,20 @@ HTTP-режим stateless, по умолчанию слушает `127.0.0.1` с
 | `HH_MAX_SCAN_PAGES` | нет | Лимит страниц hh.ru при `list_applications(with_updates_only)` (по умолчанию 10). |
 | `HH_RESUME_MAX_CONCURRENCY` | нет | Параллельных гейтед-просмотров резюме (по умолчанию 1). |
 | `HH_RESUME_MIN_INTERVAL_MS` | нет | Мин. интервал между стартами гейтед-чтений (по умолчанию 1500). |
-| `HH_BUDGET_FILE` | нет | Shared lock-файл бюджета между процессами; `off` — только in-process. |
+| `HH_RESUME_MAX_PER_WINDOW` | нет | Макс. гейтед-чтений в скользящем окне (по умолчанию 20; `0` — выкл.). Общий для инстансов при `HH_BUDGET_FILE`. |
+| `HH_RESUME_WINDOW_MS` | нет | Длина скользящего окна (по умолчанию 60000). |
+| `HH_BUDGET_FILE` | нет | Shared lock-файл бюджета, окна и breaker'а между процессами; `off` — только in-process. |
 | `HH_CAPTCHA_COOLDOWN_MS` | нет | Начальный cooldown breaker'а при captcha (по умолчанию 60000). |
 | `HH_CAPTCHA_COOLDOWN_MAX_MS` | нет | Потолок cooldown (по умолчанию 600000). |
 | `HH_CAPTCHA_RETRY_S` | нет | Лестница пауз, сек (по умолчанию `45,120,300`). |
-| `HH_CACHE_DIR` / `HH_CACHE_TTL_MS` | нет | Кэш резюме на диске (TTL 24ч; `0` отключает). |
+| `HH_CAPTCHA_RECOVERY_MS` | нет | Длительность осторожного режима после капчи (по умолчанию 600000): интервал ×2, окно ÷2 на 10 чтений. |
+| `HH_CAPTCHA_RECOVERY_STEP_MS` | нет | Пауза после пробного чтения и мин. пауза перед повтором 404 в recovery (по умолчанию 5000). |
+| `HH_CACHE_DIR` / `HH_CACHE_TTL_MS` | нет | Кэш резюме на диске (TTL 24ч; `0` отключает). Ключ — `sha256(resume_id, topic_id, vacancy_id)`; `HH_CACHE_DIR=off` выключает. |
 | `HH_LEDGER_FILE` / `HH_LOG_DIR` | нет | JSONL-ledger гейтед-чтений и лог запросов (по умолчанию выкл.). |
 | `HH_EXPORT_DIR` | нет | Каталог экспорта для `collect_vacancy_resumes`. |
 | `HH_QUOTA_CHECK` | нет | `off` — не запрашивать лимит просмотров для строки в ответе. |
+| `HH_QUOTA_PATH_TTL_MS` | нет | Сколько помнить рабочий путь квоты, не пробуя другой (по умолчанию 3600000). |
+| `HH_API_BASE_URL` | нет | Базовый URL API (по умолчанию `https://api.hh.ru`) — для тестов на мок-сервере. |
 | `HH_TOOLS` / `HH_TOOLS_EXCLUDE` | нет | Allow/deny список имён и групп инструментов. CLI: `--tools` / `--tools-exclude`. |
 | `HTTP_PORT` / `PORT` | нет | Порт HTTP-режима (по умолчанию 3000). HTTP включается только флагом `--http`. |
 | `HOST` | нет | Интерфейс привязки в HTTP-режиме (по умолчанию `127.0.0.1`). |
@@ -134,8 +140,8 @@ HTTP-режим stateless, по умолчанию слушает `127.0.0.1` с
 |------|-------------|:------:|
 | `search_resumes` | Поиск резюме кандидатов по ключевым словам, региону, роли, зарплате, опыту | **да** |
 | `get_resume` | Полное резюме. Если резюме из отклика — всегда передавайте `topic_id` (+`vacancy_id`): иначе бьёте в базу резюме и ловите captcha | **да** |
-| `get_resumes` | Пакетное чтение до 50 резюме через бюджет (интервал ~1.5 с); `topics` + `vacancy_id`, `stop_on_captcha`, `max_wait_ms` | **да** |
-| `collect_vacancy_resumes` | Сбор резюме по воронке вакансии → raw JSON + `manifest.json` / `negotiations.csv`; `cursor` при обрезке по `max`/`max_wait_ms` | **да** |
+| `get_resumes` | Пакетное чтение до 50 резюме через бюджет. Предпочтительно `items: [{resume_id, topic_id}]` (старый `resume_ids` + `topics` поддерживается, опечатка в ключе — ошибка до сети). `require_topic: true` — без `topic_id` не читать (`skipped`). `out_dir` — raw-файлы + `manifest.json` / `negotiations.csv`. Статусы: `ok`, `cached`, `unscoped`, `captcha`, `not_found`, `failed`, `skipped`, `not_attempted` | **да** |
+| `collect_vacancy_resumes` | Сбор резюме по воронке вакансии → raw JSON + `manifest.json` / `negotiations.csv`; `cursor` по id откликов (устойчив к новым откликам между вызовами) при обрезке по `max`/`max_wait_ms`/окну | **да** |
 | `get_resume_negotiations_history` | История откликов по резюме | **да** |
 | `list_saved_resume_searches` | Список сохранённых поисков резюме | **да** |
 | `get_saved_resume_search` | Сохранённый поиск резюме по ID | **да** |
@@ -158,13 +164,15 @@ HTTP-режим stateless, по умолчанию слушает `127.0.0.1` с
 
 hh.ru антифродом закрывает быстрые пакетные `GET /resumes/{id}` капчей (`403 captcha_required`, `type: employer_resume_view`). Это **не** исчерпание квоты `resume_view_limits` и **не** проблема OAuth-scope.
 
-Правила сервера (2.2.4+):
+Правила сервера (3.0.0+):
 
-1. Передавайте `topic_id` (+`vacancy_id`) для резюме из отклика — scoped-URL; нескоупленный путь считается гейтед.
-2. Гейтед-трафик идёт через бюджет: concurrency 1, интервал 1500 мс (±20% jitter), опционально общий файл `HH_BUDGET_FILE` на два инстанса.
-3. При captcha открывается breaker: следующие гейтед-вызовы fail-fast с `retry_after_s`, без молотьбы API.
-4. Успешные ответы кэшируются на диск (`HH_CACHE_DIR`); повтор не бьёт в сеть.
-5. Массовый разбор — `collect_vacancy_resumes` / `get_resumes`, а не 12 параллельных `get_resume`.
+1. Передавайте `topic_id` (+`vacancy_id`) для резюме из отклика — scoped-URL; нескоупленный путь считается гейтед. Чтение без `topic_id` в батче помечается статусом `unscoped` (платная база), а не `ok`.
+2. Гейтед-трафик идёт через бюджет: concurrency 1, интервал 1500 мс (±20% jitter) **и** скользящее окно 20 чтений / 60 с; опционально общий файл `HH_BUDGET_FILE` на два инстанса. Ретраи 429/5xx/404 заново проходят breaker и берут слот.
+3. При captcha открывается breaker: следующие гейтед-вызовы fail-fast с `retry_after_s`, без молотьбы API. Состояние breaker'а в общем файле монотонно — один инстанс не может «закрыть» cooldown другого.
+4. После снятия breaker'а — осторожный режим (`HH_CAPTCHA_RECOVERY_MS`): интервал ×2, окно ÷2 на 10 чтений.
+5. 404 на чтение резюме повторяется один раз с паузой; повторный 404 — статус `not_found` (в кэш не пишется).
+6. Успешные ответы кэшируются на диск (`HH_CACHE_DIR`); повтор не бьёт в сеть.
+7. Массовый разбор — `collect_vacancy_resumes` / `get_resumes`, а не 12 параллельных `get_resume`.
 
 Капча **не** решается автоматизацией браузера в этом пакете: подождите 45–120 с или откройте `fallback_url` вручную.
 

@@ -16,8 +16,30 @@ interface MeIds {
 
 let cachedMe: { at: number; ids: MeIds } | null = null;
 let cachedQuota: { at: number; quota: ResumeQuota | null } | null = null;
+let lastKnown: { at: number; quota: ResumeQuota; path: string } | null = null;
+/** Index into the candidate path list that last answered, and when. */
+let preferredPath: { index: number; at: number } | null = null;
 const ME_TTL = 5 * 60_000;
 const QUOTA_TTL = 5 * 60_000;
+
+function quotaPathTtl(env: NodeJS.ProcessEnv): number {
+  const n = Number(env.HH_QUOTA_PATH_TTL_MS);
+  return Number.isFinite(n) && n >= 0 && String(env.HH_QUOTA_PATH_TTL_MS ?? "").trim() !== ""
+    ? n
+    : 3_600_000;
+}
+
+/** Last successfully read quota (no network) for diagnostics. */
+export function getLastKnownQuota():
+  | { quota: ResumeQuota; quotaPath: string; quotaAgeS: number }
+  | null {
+  if (!lastKnown) return null;
+  return {
+    quota: lastKnown.quota,
+    quotaPath: lastKnown.path,
+    quotaAgeS: Math.round((Date.now() - lastKnown.at) / 1000),
+  };
+}
 
 function quotaEnabled(env: NodeJS.ProcessEnv): boolean {
   const raw = env.HH_QUOTA_CHECK?.trim().toLowerCase();
@@ -85,18 +107,29 @@ export async function fetchResumeQuota(
     `/employers/${encodeURIComponent(ids.employerId)}/managers/${encodeURIComponent(ids.managerId)}/limits/resume`,
   ];
 
-  for (const p of paths) {
+  const order =
+    preferredPath && Date.now() - preferredPath.at < quotaPathTtl(env)
+      ? [preferredPath.index]
+      : paths.map((_, i) => i);
+
+  for (const i of order) {
+    const p = paths[i]!;
     try {
-      const data = await hhGet(p, { cost: "normal" });
+      const data = await hhGet(p, { cost: "normal", probe: true });
       const quota = parseQuotaPayload(data);
       if (quota) {
         cachedQuota = { at: Date.now(), quota };
+        if (!preferredPath || preferredPath.index !== i) {
+          preferredPath = { index: i, at: Date.now() };
+        }
+        lastKnown = { at: Date.now(), quota, path: p.replace(/\/employers\/[^/]+\/managers\/[^/]+/, "/employers/{id}/managers/{id}") };
         return quota;
       }
     } catch {
       /* try next */
     }
   }
+  preferredPath = null;
   cachedQuota = { at: Date.now(), quota: null };
   return null;
 }
@@ -108,4 +141,6 @@ export function formatQuotaLine(q: ResumeQuota): string {
 export function __resetQuotaCacheForTests(): void {
   cachedMe = null;
   cachedQuota = null;
+  lastKnown = null;
+  preferredPath = null;
 }

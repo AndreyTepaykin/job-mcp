@@ -290,9 +290,11 @@ const ALL_TOOLS: ToolDef[] = [
       name: "get_resumes",
       groups: ["resumes"],
       description:
-        "Safely fetch up to 50 resumes sequentially through the resume-view budget (default ~1.5s spacing). " +
-        "Pass topics{resume_id:topic_id} + vacancy_id for scoped reads. stop_on_captcha default true. " +
-        "max_wait_ms default 90000 (cap 110000) — at 1.5s spacing ≈55 resumes/call before DSH 120s timeout. Requires HH_ACCESS_TOKEN.",
+        "Safely fetch up to 50 resumes sequentially through the resume-view budget (default ~1.5s spacing, 20 reads/60s window). " +
+        "Preferred input: items:[{resume_id, topic_id}] + vacancy_id for scoped reads; set require_topic:true to never read the paid database. " +
+        "Legacy resume_ids+topics is validated (typo'd keys fail before any request). Reads without topic_id return status unscoped. " +
+        "Pass out_dir to persist payloads (raw/*.json + manifest.json + negotiations.csv). stop_on_captcha default true. " +
+        "max_wait_ms default 90000 (cap 110000). Requires HH_ACCESS_TOKEN.",
       schema: getResumesSchema.shape,
       handler: handleGetResumes,
     },
@@ -301,7 +303,8 @@ const ALL_TOOLS: ToolDef[] = [
       description:
         "Walk a vacancy funnel (collection/sub_collection), fetch each resume with topic_id through the gated budget, " +
         "write raw JSON + manifest/csv under out_dir (HH_EXPORT_DIR). Bounded by max (default 25) and max_wait_ms; " +
-        "returns cursor/remaining when truncated. Prefer this over spawning subagents. Requires HH_ACCESS_TOKEN.",
+        "returns an id-based cursor/remaining when truncated (safe when new responses arrive between calls). " +
+        "Prefer this over spawning subagents. Requires HH_ACCESS_TOKEN.",
       schema: collectVacancyResumesSchema.shape,
       handler: handleCollectVacancyResumes,
     },

@@ -1,25 +1,37 @@
 import { VERSION } from "./version.js";
 import {
   accessErrorFrom403,
+  HhAccessError,
   HhApiError,
+  HhNotFoundError,
+  parseHhErrorBody,
 } from "./hhErrors.js";
 import {
   beforeGatedCall,
+  getGatedPace,
   noteGatedFailure,
   onGatedSuccess,
   getCaptchaBreakerHealth,
+  recoveryRetryFloorMs,
 } from "./captchaBreaker.js";
 import {
   acquireGatedSlot,
   getResumeBudgetHealth,
+  jitterInterval,
+  type GatedSlot,
 } from "./resumeBudget.js";
 import { logHhEvent, logHhRequest } from "./requestLog.js";
 
-export { HhApiError, HhAccessError } from "./hhErrors.js";
+export { HhApiError, HhAccessError, HhNotFoundError } from "./hhErrors.js";
 export { getResumeBudgetHealth } from "./resumeBudget.js";
 export { getCaptchaBreakerHealth } from "./captchaBreaker.js";
 
-const BASE_URL = "https://api.hh.ru";
+const DEFAULT_BASE_URL = "https://api.hh.ru";
+
+function baseUrl(env: NodeJS.ProcessEnv = process.env): string {
+  return env.HH_API_BASE_URL?.trim().replace(/\/+$/, "") || DEFAULT_BASE_URL;
+}
+
 const TIMEOUT = 10_000;
 const MAX_RETRIES = 3;
 
@@ -70,6 +82,13 @@ export interface HhGetOptions {
   cost?: HhCost;
   resumeId?: string;
   topicId?: string;
+  /**
+   * Retry a 404 once (paced, through the breaker and gated slot). Only for
+   * resume reads, where hh.ru returns transient 404s under load.
+   */
+  retryNotFound?: boolean;
+  /** Log failures as a quiet `quota.path.probe` event instead of a request row. */
+  probe?: boolean;
 }
 
 /**
@@ -99,158 +118,172 @@ export async function hhGet(
   path: string,
   opts: HhGetOptions = {},
 ): Promise<unknown> {
-  const cost = resolveCost(path, opts);
-  const gated = cost === "gated";
+  const env = process.env;
+  const gated = resolveCost(path, opts) === "gated";
+  let ownsProbe = false;
+  let notFoundSeen = 0;
 
-  if (gated) {
-    beforeGatedCall();
-  }
+  for (let attempt = 1; ; attempt++) {
+    const retry = attempt > 1;
+    const logBase = {
+      path,
+      attempt,
+      retry,
+      gated,
+      resume_id: opts.resumeId,
+      topic_id: opts.topicId,
+    };
+    const log = (entry: { status?: number; ms?: number; request_id?: string; kind?: string }) => {
+      if (opts.probe && (entry.status ?? 0) >= 400) {
+        logHhEvent("quota.path.probe", { path, ok: false, status: entry.status }, env);
+        return;
+      }
+      logHhRequest({ ...logBase, ...entry }, env);
+    };
 
-  let slot: { release: () => Promise<void> } | null = null;
-  if (gated) {
-    slot = await acquireGatedSlot();
-  }
+    // Every attempt (retries included) re-checks the breaker and takes a fresh slot.
+    let slot: GatedSlot | null = null;
+    if (gated) {
+      ownsProbe = beforeGatedCall(env, { ownsProbe }) || ownsProbe;
+      slot = await acquireGatedSlot(env, getGatedPace(env));
+      try {
+        beforeGatedCall(env, { ownsProbe });
+      } catch (err) {
+        await slot.release();
+        throw err;
+      }
+    }
 
-  const started = Date.now();
-  try {
-    await waitForRateLimit();
-
-    for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
+    const started = Date.now();
+    let delay: number | null = null;
+    try {
+      await waitForRateLimit();
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), TIMEOUT);
-
       const headers: Record<string, string> = {
         "HH-User-Agent": USER_AGENT,
         "User-Agent": USER_AGENT,
         Accept: "application/json",
       };
-
-      const token = process.env.HH_ACCESS_TOKEN;
+      const token = env.HH_ACCESS_TOKEN;
       if (token) {
         headers["Authorization"] = `Bearer ${token}`;
       }
 
+      let response: Response;
       try {
-        const response = await fetch(`${BASE_URL}${path}`, {
+        response = await fetch(`${baseUrl(env)}${path}`, {
           headers,
           signal: controller.signal,
         });
+      } finally {
         clearTimeout(timer);
-        const ms = Date.now() - started;
+      }
+      const ms = Date.now() - started;
 
-        if (response.ok) {
-          const json = await response.json();
-          if (gated) onGatedSuccess();
-          logHhRequest({
-            path,
-            status: response.status,
-            ms,
-            attempt,
-            gated,
-            resume_id: opts.resumeId,
-            topic_id: opts.topicId,
-          });
-          return json;
-        }
+      if (response.ok) {
+        const json = await response.json();
+        if (gated) onGatedSuccess(env);
+        log({ status: response.status, ms });
+        return json;
+      }
 
-        const body = await response.text().catch(() => "");
+      const body = await response.text().catch(() => "");
+      const status = response.status;
+      const requestId = parseHhErrorBody(body).requestId;
 
-        if (response.status === 401) {
-          logHhRequest({
-            path,
-            status: 401,
-            ms,
-            attempt,
-            gated,
-            resume_id: opts.resumeId,
-            topic_id: opts.topicId,
-          });
-          throw new HhApiError(
-            401,
-            "Unauthorized — set HH_ACCESS_TOKEN env var with a valid OAuth2 bearer token",
-            body,
-          );
-        }
+      if (status === 401) {
+        log({ status, ms });
+        const err = new HhApiError(
+          401,
+          "Unauthorized — set HH_ACCESS_TOKEN env var with a valid OAuth2 bearer token",
+          body,
+        );
+        err.attempt = attempt;
+        throw err;
+      }
 
-        if (response.status === 403) {
-          const err = accessErrorFrom403(body);
-          if (gated && err.kind === "captcha") {
-            noteGatedFailure(err);
-            logHhEvent("breaker.open", {
+      if (status === 403) {
+        const err = accessErrorFrom403(body);
+        err.attempt = attempt;
+        if (gated && err.kind === "captcha") {
+          noteGatedFailure(err, env);
+          logHhEvent(
+            "breaker.open",
+            {
               cooldownMs: err.retryAfterS ? err.retryAfterS * 1000 : undefined,
               requestId: err.requestId,
-            });
-          }
-          logHhRequest({
+            },
+            env,
+          );
+        }
+        log({ status, ms, request_id: err.requestId, kind: err.kind });
+        throw err;
+      }
+
+      if (status === 404 && opts.retryNotFound) {
+        notFoundSeen++;
+        if (notFoundSeen === 1 && attempt < MAX_RETRIES) {
+          log({ status, ms, request_id: requestId, kind: "retrying" });
+          delay = Math.max(
+            jitterInterval(Math.min(1000 * 2 ** (attempt - 1), 8000)),
+            recoveryRetryFloorMs(env),
+          );
+          console.error(`[hh-mcp] 404 on resume read, one retry in ${delay}ms`);
+        } else {
+          log({ status, ms, request_id: requestId, kind: "not_found" });
+          const err = new HhNotFoundError({
             path,
-            status: 403,
-            ms,
-            attempt,
-            gated,
-            resume_id: opts.resumeId,
-            topic_id: opts.topicId,
-            request_id: err.requestId,
-            kind: err.kind,
+            topicId: opts.topicId,
+            requestId,
+            body,
           });
+          err.attempt = attempt;
           throw err;
         }
-
-        if (response.status === 429) {
-          const retryAfter = response.headers.get("Retry-After");
-          const delay = retryAfter
-            ? parseInt(retryAfter, 10) * 1000
-            : Math.min(1000 * 2 ** (attempt - 1), 8000);
-          if (attempt < MAX_RETRIES) {
-            console.error(
-              `[hh-mcp] 429 rate limited, retry in ${delay}ms (${attempt}/${MAX_RETRIES})`,
-            );
-            await new Promise((r) => setTimeout(r, delay));
-            continue;
-          }
-          logHhRequest({
-            path,
-            status: 429,
-            ms,
-            attempt,
-            gated,
-            resume_id: opts.resumeId,
-            topic_id: opts.topicId,
-          });
-          throw new HhApiError(429, "Rate limited — all retries exhausted", body);
-        }
-
-        if (response.status >= 500 && attempt < MAX_RETRIES) {
-          const delay = Math.min(1000 * 2 ** (attempt - 1), 8000);
-          console.error(
-            `[hh-mcp] ${response.status}, retry in ${delay}ms (${attempt}/${MAX_RETRIES})`,
-          );
-          await new Promise((r) => setTimeout(r, delay));
-          continue;
-        }
-
-        logHhRequest({
-          path,
-          status: response.status,
-          ms,
-          attempt,
-          gated,
-          resume_id: opts.resumeId,
-          topic_id: opts.topicId,
-        });
-        throw new HhApiError(response.status, response.statusText, body);
-      } catch (error) {
-        clearTimeout(timer);
-        const isAbort = error instanceof Error && error.name === "AbortError";
-        if (isAbort && attempt < MAX_RETRIES) {
-          console.error(`[hh-mcp] Timeout, retry (${attempt}/${MAX_RETRIES})`);
-          continue;
-        }
+      } else if (status === 429 && attempt < MAX_RETRIES) {
+        const retryAfter = parseInt(response.headers.get("Retry-After") ?? "", 10);
+        delay = Number.isFinite(retryAfter)
+          ? retryAfter * 1000
+          : Math.min(1000 * 2 ** (attempt - 1), 8000);
+        log({ status, ms, request_id: requestId, kind: "retrying" });
+        console.error(
+          `[hh-mcp] 429 rate limited, retry in ${delay}ms (${attempt}/${MAX_RETRIES})`,
+        );
+      } else if (status >= 500 && attempt < MAX_RETRIES) {
+        delay = Math.min(1000 * 2 ** (attempt - 1), 8000);
+        log({ status, ms, request_id: requestId, kind: "retrying" });
+        console.error(
+          `[hh-mcp] ${status}, retry in ${delay}ms (${attempt}/${MAX_RETRIES})`,
+        );
+      } else {
+        log({ status, ms, request_id: requestId });
+        const err =
+          status === 429
+            ? new HhApiError(429, "Rate limited — all retries exhausted", body)
+            : new HhApiError(status, response.statusText, body);
+        err.attempt = attempt;
+        err.requestId = requestId;
+        throw err;
+      }
+    } catch (error) {
+      const isAbort = error instanceof Error && error.name === "AbortError";
+      if (isAbort && attempt < MAX_RETRIES) {
+        console.error(`[hh-mcp] Timeout, retry (${attempt}/${MAX_RETRIES})`);
+        log({ ms: Date.now() - started, kind: "retrying" });
+        delay = 0;
+      } else {
+        const isCaptcha = error instanceof HhAccessError && error.kind === "captcha";
+        if (gated && !isCaptcha) noteGatedFailure(error, env);
         throw error;
       }
+    } finally {
+      if (slot) await slot.release();
     }
-    throw new Error("hh.ru: all retries exhausted");
-  } finally {
-    if (slot) await slot.release();
+
+    if (delay != null && delay > 0) {
+      await new Promise((r) => setTimeout(r, delay));
+    }
   }
 }
 

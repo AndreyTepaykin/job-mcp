@@ -11,14 +11,26 @@ function todayStamp(): string {
 }
 
 function redactPath(p: string): string {
-  // No secrets in query today; keep a helper for future-proofing.
   return p.replace(/([?&](?:token|access_token|authorization)=)[^&]*/gi, "$1***");
+}
+
+/** Strip bearer tokens from any free text that may end up in logs. */
+export function redactSecrets(text: string): string {
+  return text.replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, "$1***");
+}
+
+function redactFields(obj: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    out[k] = typeof v === "string" ? redactSecrets(v) : v;
+  }
+  return out;
 }
 
 function appendLine(file: string, obj: Record<string, unknown>): void {
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.appendFileSync(file, `${JSON.stringify(obj)}\n`, "utf8");
+    fs.appendFileSync(file, `${JSON.stringify(redactFields(obj))}\n`, "utf8");
   } catch (err) {
     console.error("[hh-mcp] log write failed:", (err as Error).message);
   }
@@ -50,6 +62,7 @@ export function logHhRequest(
     status?: number;
     ms?: number;
     attempt?: number;
+    retry?: boolean;
     gated?: boolean;
     cached?: boolean;
     resume_id?: string;
@@ -68,6 +81,7 @@ export function logHhRequest(
     status: entry.status,
     ms: entry.ms,
     attempt: entry.attempt,
+    retry: entry.retry || undefined,
     gated: entry.gated,
     cached: entry.cached,
     resume_id: entry.resume_id,
@@ -91,14 +105,28 @@ export function logHhEvent(
   });
 }
 
+export type LedgerStatus =
+  | "ok"
+  | "unscoped"
+  | "cached"
+  | "captcha"
+  | "not_found"
+  | "failed";
+
 export function appendLedger(
   entry: {
     resume_id: string;
     topic_id?: string;
-    status: string;
+    status: LedgerStatus;
     kind?: string;
     ms?: number;
     request_id?: string;
+    http_status?: number;
+    attempt?: number;
+    retry?: boolean;
+    recovery?: boolean;
+    breaker_denied?: boolean;
+    coalesced?: boolean;
   },
   env: NodeJS.ProcessEnv = process.env,
 ): void {
@@ -112,17 +140,36 @@ export function appendLedger(
     kind: entry.kind,
     ms: entry.ms,
     request_id: entry.request_id,
+    http_status: entry.http_status,
+    attempt: entry.attempt,
+    retry: entry.retry || undefined,
+    recovery: entry.recovery || undefined,
+    breaker_denied: entry.breaker_denied || undefined,
+    coalesced: entry.coalesced || undefined,
   });
 }
 
 export interface UsageReport {
+  source: "ledger" | "log" | "none" | "log-unreadable";
+  coverage: { from?: string; to?: string };
   gatedReadsToday: number;
   gatedReads7d: number;
+  /** Real captcha responses, deduplicated by request_id. */
   captchaCount: number;
+  breakerOpens: number;
+  /** Fast fails from an open breaker — no request reached hh.ru. */
+  breakerDenied: number;
   lastCaptchaAt?: string;
   cacheHits: number;
+  cacheMisses: number;
   okCount: number;
+  unscoped: number;
+  notFound: number;
   failCount: number;
+  retried: number;
+  failedByStatus: Record<string, number>;
+  /** Gated network reads today by local hour ("00".."23"). */
+  perHour: Record<string, number>;
 }
 
 function parseJsonl(file: string): Record<string, unknown>[] {
@@ -145,26 +192,37 @@ function parseJsonl(file: string): Record<string, unknown>[] {
   }
 }
 
-export function summarizeUsage(
-  env: NodeJS.ProcessEnv = process.env,
-): UsageReport & { source: string } {
+function readLogRows(logDir: string): Record<string, unknown>[] | null {
+  try {
+    const rows: Record<string, unknown>[] = [];
+    const files = fs
+      .readdirSync(logDir)
+      .filter((f) => f.startsWith("hh-mcp-") && f.endsWith(".jsonl"))
+      .map((f) => path.join(logDir, f));
+    for (const f of files) rows.push(...parseJsonl(f));
+    return rows;
+  } catch {
+    return null;
+  }
+}
+
+const NETWORK_STATUSES = new Set(["ok", "unscoped", "captcha", "not_found", "failed"]);
+
+export function summarizeUsage(env: NodeJS.ProcessEnv = process.env): UsageReport {
   const ledger = getLedgerFile(env);
   const logDir = getLogDir(env);
-  let rows: Record<string, unknown>[] = [];
-  let source = "none";
+  const logRows = logDir ? readLogRows(logDir) : null;
 
+  let source: UsageReport["source"] = "none";
+  let rows: Record<string, unknown>[] = [];
   if (ledger) {
     rows = parseJsonl(ledger);
     source = "ledger";
   } else if (logDir) {
-    try {
-      const files = fs
-        .readdirSync(logDir)
-        .filter((f) => f.startsWith("hh-mcp-") && f.endsWith(".jsonl"))
-        .map((f) => path.join(logDir, f));
-      for (const f of files) rows.push(...parseJsonl(f));
+    if (logRows) {
+      rows = logRows;
       source = "log";
-    } catch {
+    } else {
       source = "log-unreadable";
     }
   }
@@ -175,50 +233,121 @@ export function summarizeUsage(
   startOfToday.setHours(0, 0, 0, 0);
   const todayMs = startOfToday.getTime();
 
-  let gatedReadsToday = 0;
-  let gatedReads7d = 0;
-  let captchaCount = 0;
-  let lastCaptchaAt: string | undefined;
-  let cacheHits = 0;
-  let okCount = 0;
-  let failCount = 0;
+  const report: UsageReport = {
+    source,
+    coverage: {},
+    gatedReadsToday: 0,
+    gatedReads7d: 0,
+    captchaCount: 0,
+    breakerOpens: 0,
+    breakerDenied: 0,
+    cacheHits: 0,
+    cacheMisses: 0,
+    okCount: 0,
+    unscoped: 0,
+    notFound: 0,
+    failCount: 0,
+    retried: 0,
+    failedByStatus: {},
+    perHour: {},
+  };
+  const captchaKeys = new Set<string>();
+
+  const bumpStatus = (code: unknown) => {
+    const key = typeof code === "number" ? String(code) : "unknown";
+    report.failedByStatus[key] = (report.failedByStatus[key] ?? 0) + 1;
+  };
 
   for (const row of rows) {
-    if (row.event === "breaker.open" || row.kind === "captcha" || row.status === "captcha") {
-      captchaCount++;
-      const ts = typeof row.ts === "string" ? row.ts : undefined;
-      if (ts && (!lastCaptchaAt || ts > lastCaptchaAt)) lastCaptchaAt = ts;
+    const tsRaw = typeof row.ts === "string" ? row.ts : undefined;
+    if (tsRaw) {
+      if (!report.coverage.from || tsRaw < report.coverage.from) report.coverage.from = tsRaw;
+      if (!report.coverage.to || tsRaw > report.coverage.to) report.coverage.to = tsRaw;
+    }
+    const ts = tsRaw ? Date.parse(tsRaw) : NaN;
+
+    if (row.event === "breaker.open") {
+      if (source === "log") report.breakerOpens++;
+      continue;
+    }
+    if (typeof row.event === "string") continue;
+
+    let isNetworkRead = false;
+    let isCaptcha = false;
+
+    if (source === "ledger") {
+      const status = String(row.status ?? "");
+      if (status === "captcha" && row.breaker_denied === true) {
+        report.breakerDenied++;
+        continue;
+      }
+      isNetworkRead = NETWORK_STATUSES.has(status);
+      isCaptcha = status === "captcha";
+      if (status === "cached") report.cacheHits++;
+      if (status === "ok") report.okCount++;
+      if (status === "unscoped") report.unscoped++;
+      if (status === "not_found") report.notFound++;
+      if (status === "failed" || status === "captcha" || status === "not_found") {
+        report.failCount++;
+        bumpStatus(row.http_status ?? (status === "captcha" ? 403 : status === "not_found" ? 404 : undefined));
+      }
+      if (typeof row.attempt === "number" && row.attempt > 1) report.retried++;
+    } else if (source === "log") {
+      if (row.gated !== true) continue;
+      isNetworkRead = true;
+      const status = typeof row.status === "number" ? row.status : undefined;
+      isCaptcha = row.kind === "captcha";
+      if (row.cached === true) report.cacheHits++;
+      if (typeof row.attempt === "number" && row.attempt > 1) report.retried++;
+      if (row.kind === "retrying") {
+        // Intermediate attempt that was retried — a real read, not an outcome.
+      } else if (status != null && status < 400) {
+        report.okCount++;
+        if (
+          typeof row.path === "string" &&
+          /^\/resumes\/[^/?]+(?:\?|$)/.test(row.path) &&
+          !/[?&]topic_id=/.test(row.path)
+        ) {
+          report.unscoped++;
+        }
+      } else {
+        if (row.kind === "not_found") report.notFound++;
+        report.failCount++;
+        bumpStatus(status);
+      }
     }
 
-    const ts = typeof row.ts === "string" ? Date.parse(row.ts) : NaN;
-    const isGated =
-      row.gated === true ||
-      row.status === "ok" ||
-      row.status === "cached" ||
-      row.status === "captcha" ||
-      row.status === "failed";
-
-    if (source === "ledger" && isGated && Number.isFinite(ts)) {
-      if (ts >= todayMs) gatedReadsToday++;
-      if (ts >= now - 7 * dayMs) gatedReads7d++;
-    } else if (source === "log" && row.gated === true && Number.isFinite(ts)) {
-      if (ts >= todayMs) gatedReadsToday++;
-      if (ts >= now - 7 * dayMs) gatedReads7d++;
+    if (isCaptcha) {
+      const key =
+        typeof row.request_id === "string" && row.request_id
+          ? row.request_id
+          : `${tsRaw ?? ""}\u0000${String(row.resume_id ?? "")}`;
+      if (!captchaKeys.has(key)) {
+        captchaKeys.add(key);
+        report.captchaCount++;
+      }
+      if (tsRaw && (!report.lastCaptchaAt || tsRaw > report.lastCaptchaAt)) {
+        report.lastCaptchaAt = tsRaw;
+      }
     }
 
-    if (row.cached === true || row.status === "cached") cacheHits++;
-    if (row.status === "ok") okCount++;
-    if (row.status === "failed" || row.status === "captcha") failCount++;
+    if (isNetworkRead && Number.isFinite(ts)) {
+      report.cacheMisses++;
+      if (ts >= todayMs) {
+        report.gatedReadsToday++;
+        const hour = String(new Date(ts).getHours()).padStart(2, "0");
+        report.perHour[hour] = (report.perHour[hour] ?? 0) + 1;
+      }
+      if (ts >= now - 7 * dayMs) report.gatedReads7d++;
+    }
   }
 
-  return {
-    source,
-    gatedReadsToday,
-    gatedReads7d,
-    captchaCount,
-    lastCaptchaAt,
-    cacheHits,
-    okCount,
-    failCount,
-  };
+  if (source === "ledger") {
+    // breaker.open events live in the request log; fall back to captcha count.
+    report.breakerOpens = logRows
+      ? logRows.filter((r) => r.event === "breaker.open").length
+      : report.captchaCount;
+  }
+
+  return report;
 }

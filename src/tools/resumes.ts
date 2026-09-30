@@ -15,13 +15,21 @@ import {
   formatSavedResumeSearch,
 } from "../format.js";
 import {
+  cacheKey,
   formatCacheNote,
   readResumeCache,
   writeResumeCache,
 } from "../resumeCache.js";
 import { appendLedger } from "../requestLog.js";
 import { fetchResumeQuota, formatQuotaLine } from "../quota.js";
-import { HhAccessError } from "../hhErrors.js";
+import {
+  GatedDeadlineError,
+  HhAccessError,
+  HhApiError,
+  HhNotFoundError,
+} from "../hhErrors.js";
+import { getGatedPace, isRecoveryActive } from "../captchaBreaker.js";
+import { peekGatedWaitMs } from "../resumeBudget.js";
 
 const rawFlag = z
   .boolean()
@@ -120,33 +128,45 @@ export interface FetchResumeResult {
   payload: unknown;
   path: string;
   cached: boolean;
+  /** Served by another in-flight read of the same (resume, topic, vacancy). */
+  coalesced?: boolean;
+  /** `unscoped` = resume-database read without topic_id (paid view). */
+  scope: "scoped" | "unscoped";
   fetchedAt?: number;
   warning?: string;
 }
 
-/** Shared fetch used by get_resume and batch tools. */
-export async function fetchResume(opts: {
+export interface FetchResumeOptions {
   resume_id: string;
   topic_id?: string;
   vacancy_id?: string;
   no_cache?: boolean;
   /** Force gated budget even for scoped reads (batch tools). */
   forceGated?: boolean;
-}): Promise<FetchResumeResult> {
+  /** Epoch ms: throw GatedDeadlineError instead of waiting for a slot past it. */
+  deadline?: number;
+}
+
+const inflight = new Map<string, Promise<FetchResumeResult>>();
+
+/** Shared fetch used by get_resume and batch tools. */
+export async function fetchResume(opts: FetchResumeOptions): Promise<FetchResumeResult> {
   const { path, warning } = buildResumePath(
     opts.resume_id,
     opts.topic_id,
     opts.vacancy_id,
   );
+  const scope = opts.topic_id ? "scoped" : "unscoped";
   if (warning) {
     console.error(`[hh-mcp] ${warning}`);
   }
+  const vacancyForKey = opts.topic_id ? opts.vacancy_id : undefined;
 
   if (!opts.no_cache) {
     const hit = readResumeCache({
       resumeId: opts.resume_id,
       topicId: opts.topic_id,
-      vacancyId: opts.topic_id ? opts.vacancy_id : undefined,
+      vacancyId: vacancyForKey,
     });
     if (hit) {
       appendLedger({
@@ -158,43 +178,95 @@ export async function fetchResume(opts: {
         payload: hit.payload,
         path: hit.path,
         cached: true,
+        scope,
         fetchedAt: hit.fetchedAt,
         warning,
       };
     }
   }
 
+  const key = cacheKey(opts.resume_id, opts.topic_id, vacancyForKey);
+  const pending = inflight.get(key);
+  if (pending) {
+    const shared = await pending;
+    appendLedger({
+      resume_id: opts.resume_id,
+      topic_id: opts.topic_id,
+      status: "cached",
+      coalesced: true,
+    });
+    return { ...shared, cached: true, coalesced: true, warning };
+  }
+
+  // Unscoped /resumes/{id} is gated by path classification in the client.
+  const gated = opts.forceGated || scope === "unscoped";
+  if (gated && opts.deadline != null) {
+    const wait = peekGatedWaitMs(process.env, getGatedPace());
+    if (Date.now() + wait > opts.deadline) {
+      throw new GatedDeadlineError(wait);
+    }
+  }
+
+  const run = networkRead(opts, path, scope, warning, vacancyForKey);
+  inflight.set(key, run);
+  try {
+    return await run;
+  } finally {
+    inflight.delete(key);
+  }
+}
+
+async function networkRead(
+  opts: FetchResumeOptions,
+  path: string,
+  scope: "scoped" | "unscoped",
+  warning: string | undefined,
+  vacancyForKey: string | undefined,
+): Promise<FetchResumeResult> {
   const t0 = Date.now();
+  const recovery = isRecoveryActive();
   try {
     const payload = await hhGet(path, {
       cost: opts.forceGated ? "gated" : undefined,
       resumeId: opts.resume_id,
       topicId: opts.topic_id,
+      retryNotFound: true,
     });
     writeResumeCache({
       resumeId: opts.resume_id,
       topicId: opts.topic_id,
-      vacancyId: opts.topic_id ? opts.vacancy_id : undefined,
+      vacancyId: vacancyForKey,
       pathUsed: path,
       payload,
     });
     appendLedger({
       resume_id: opts.resume_id,
       topic_id: opts.topic_id,
-      status: "ok",
+      status: scope === "unscoped" ? "unscoped" : "ok",
       ms: Date.now() - t0,
+      recovery,
     });
-    return { payload, path, cached: false, warning };
+    return { payload, path, cached: false, scope, warning };
   } catch (err) {
-    const kind =
-      err instanceof HhAccessError ? err.kind : "failed";
+    const isAccess = err instanceof HhAccessError;
+    const status =
+      isAccess && err.kind === "captcha"
+        ? "captcha"
+        : err instanceof HhNotFoundError
+          ? "not_found"
+          : "failed";
     appendLedger({
       resume_id: opts.resume_id,
       topic_id: opts.topic_id,
-      status: kind === "captcha" ? "captcha" : "failed",
-      kind: typeof kind === "string" ? kind : undefined,
+      status,
+      kind: isAccess ? err.kind : status,
       ms: Date.now() - t0,
-      request_id: err instanceof HhAccessError ? err.requestId : undefined,
+      request_id: err instanceof HhApiError ? err.requestId : undefined,
+      http_status: err instanceof HhApiError ? err.status : undefined,
+      attempt: err instanceof HhApiError ? err.attempt : undefined,
+      retry: err instanceof HhApiError && (err.attempt ?? 1) > 1,
+      recovery,
+      breaker_denied: isAccess && err.breakerDenied,
     });
     throw err;
   }
@@ -212,14 +284,30 @@ export async function handleGetResume(
   });
 
   if (params.raw) {
-    if (result.warning) {
-      console.error(`[hh-mcp] ${result.warning}`);
+    if (
+      result.warning &&
+      result.payload &&
+      typeof result.payload === "object" &&
+      !Array.isArray(result.payload)
+    ) {
+      return JSON.stringify(
+        {
+          hh_mcp_warning: result.warning,
+          hh_mcp_scope: result.scope,
+          ...(result.payload as Record<string, unknown>),
+        },
+        null,
+        2,
+      );
     }
     return JSON.stringify(result.payload, null, 2);
   }
 
   const notes: string[] = [];
   if (result.warning) notes.push(result.warning);
+  else if (result.scope === "unscoped") {
+    notes.push("чтение без topic_id — просмотр из платной базы резюме");
+  }
   if (result.cached && result.fetchedAt) notes.push(formatCacheNote(result.fetchedAt));
   const quota = await fetchResumeQuota().catch(() => null);
   if (quota) notes.push(formatQuotaLine(quota));

@@ -1,6 +1,6 @@
 /** Structured hh.ru access / anti-bot errors (403 captcha, quota, scope). */
 
-export type HhAccessKind = "captcha" | "quota" | "scope" | "unknown";
+export type HhAccessKind = "captcha" | "quota" | "auth" | "scope" | "unknown";
 
 export interface HhErrorDetails {
   value?: string;
@@ -13,6 +13,10 @@ export interface HhErrorDetails {
 }
 
 export class HhApiError extends Error {
+  /** Attempt number of the request that produced this error (1-based). */
+  attempt?: number;
+  requestId?: string;
+
   constructor(
     public status: number,
     public statusText: string,
@@ -20,6 +24,30 @@ export class HhApiError extends Error {
   ) {
     super(`hh.ru HTTP ${status}: ${statusText}`);
     this.name = "HhApiError";
+  }
+}
+
+/** Resume read returned 404 twice (after one paced retry). */
+export class HhNotFoundError extends HhApiError {
+  readonly kind = "not_found" as const;
+
+  constructor(opts: { path: string; topicId?: string; requestId?: string; body?: string }) {
+    super(
+      404,
+      `hh.ru вернул 404 дважды: резюме удалено/скрыто либо negotiation недоступна ` +
+        `(topic_id=${opts.topicId ?? "—"}, request_id=${opts.requestId ?? "—"})`,
+      opts.body,
+    );
+    this.name = "HhNotFoundError";
+    this.requestId = opts.requestId;
+  }
+}
+
+/** Next gated read would start after the caller's deadline (window/interval wait). */
+export class GatedDeadlineError extends Error {
+  constructor(public waitMs: number) {
+    super(`gated read would wait ${waitMs} ms — past the call deadline`);
+    this.name = "GatedDeadlineError";
   }
 }
 
@@ -31,6 +59,8 @@ export class HhAccessError extends HhApiError {
   requestId?: string;
   value?: string;
   errorType?: string;
+  /** Fast-fail from the local/shared breaker — no request reached hh.ru. */
+  breakerDenied?: boolean;
 
   constructor(opts: {
     status: number;
@@ -43,6 +73,7 @@ export class HhAccessError extends HhApiError {
     requestId?: string;
     value?: string;
     errorType?: string;
+    breakerDenied?: boolean;
   }) {
     super(opts.status, opts.statusText, opts.body);
     this.name = "HhAccessError";
@@ -53,6 +84,7 @@ export class HhAccessError extends HhApiError {
     this.requestId = opts.requestId;
     this.value = opts.value;
     this.errorType = opts.errorType;
+    this.breakerDenied = opts.breakerDenied;
   }
 
   /** Machine-readable payload for MCP clients / batch tools. */
@@ -117,6 +149,9 @@ export function classify403(body?: string): {
   if (details.value === "captcha_required") {
     return { kind: "captcha", details };
   }
+  if (details.type === "oauth") {
+    return { kind: "auth", details };
+  }
   if (looksLikeQuota(details, body)) {
     return { kind: "quota", details };
   }
@@ -171,10 +206,49 @@ export function formatAccessMessage(
       (details.requestId ? `request_id: ${details.requestId}` : "")
     ).trim();
   }
-  if (kind === "scope") {
-    return "Forbidden — possible missing OAuth scope for this endpoint";
+  const facts = [
+    details.value ? `value=${details.value}` : "",
+    details.type ? `type=${details.type}` : "",
+    details.requestId ? `request_id=${details.requestId}` : "",
+  ]
+    .filter(Boolean)
+    .join(", ");
+  const suffix = facts ? ` (${facts})` : "";
+  if (kind === "auth") {
+    return (
+      `hh.ru отклонил OAuth-токен${suffix}: токен недействителен, истёк или отозван. ` +
+      "Получите новый токен на https://dev.hh.ru/admin и перезапустите сервер."
+    );
   }
-  return "Forbidden — hh.ru rejected the request (reason unknown)";
+  if (kind === "scope") {
+    return (
+      `Forbidden — possible missing OAuth scope for this endpoint${suffix}. ` +
+      "Проверьте errors[].value в теле — текст-обёртка шаблонный."
+    );
+  }
+  return `Forbidden — hh.ru rejected the request (reason unknown)${suffix}`;
+}
+
+/** Structured per-row error fields for batch tools. */
+export function errorFields(err: unknown): Record<string, unknown> | undefined {
+  if (err instanceof HhAccessError) {
+    return {
+      status: err.status,
+      kind: err.kind,
+      value: err.value,
+      type: err.errorType,
+      request_id: err.requestId,
+      fallback_url: err.fallbackUrl,
+      retry_after_s: err.retryAfterS,
+    };
+  }
+  if (err instanceof HhNotFoundError) {
+    return { status: 404, kind: "not_found", request_id: err.requestId };
+  }
+  if (err instanceof HhApiError) {
+    return { status: err.status, kind: "failed", request_id: err.requestId };
+  }
+  return undefined;
 }
 
 export function accessErrorFrom403(body?: string, retryAfterS?: number): HhAccessError {

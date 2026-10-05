@@ -5,6 +5,35 @@ All notable changes to this project are documented here. This project adheres to
 
 ## [Unreleased]
 
+## [3.1.0] - 2026-10-05
+
+Residual hardening after the 2026-10-02 live-instance review (no captcha/breaker
+events that day; one model error was `employer_id`/`manager_id` `"0"`).
+
+### Changed
+- **`hh_usage_report` text/JSON**: separate `viewsToday` (resume-id views) and
+  `searchReadsToday` (gated `/resumes?...`); `gatedReadsToday` is their sum with
+  a per-`instance` breakdown. Missing quota prints `Квота: н/д` instead of
+  omitting the line. `raw` adds `quota.refreshedAt` / `quota.stale` and
+  `instance`. This is a diagnostics format change, not a tool-behaviour change.
+- **`get_manager_resume_limits`** (and the same pattern on
+  `get_manager_negotiations_statistics`, `get_employer_manager`,
+  `list_employer_managers`, `get_employer_departments`): `employer_id` /
+  `manager_id` are optional (resolved from `/me`) and must be a positive integer
+  (`"0"` fails validation before any request).
+
+### Added
+- `HH_REQUIRE_TOPIC` (`1`/`true`/`on`): `get_resume` without `topic_id` returns
+  before the network unless `allow_unscoped: true`. The refusal is ledger
+  `skipped` / `reason: "no topic_id"`, not `unscoped`. Default off.
+- Ledger rows carry `instance` (`HH_INSTANCE`, else `HH_USER_AGENT`, else
+  `HTTP_PORT`). Gated `search_resumes` writes `kind: "search"` ledger rows.
+- `HH_QUOTA_STALE_MS` (default 1800000): `hh_usage_report` refreshes quota when
+  missing/stale (`cost: normal`, not gated). Failed quota path probes are
+  remembered for `HH_QUOTA_PATH_TTL_MS` and logged only with `HH_DEBUG=1`.
+- `/health` includes `instance`. Shared breaker `writers` drop pids not seen in
+  24 hours.
+
 ## [3.0.0] - 2026-09-30
 
 Fixes from the 2026-09-29 incident review (captcha on the 31st read of a

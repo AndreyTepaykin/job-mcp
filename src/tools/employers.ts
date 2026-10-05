@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { hhGet } from "../client.js";
 import { requireToken } from "../auth.js";
+import { getMeIds } from "../quota.js";
 import type { Employer, Vacancy, SearchResult, EmployerManager } from "../types.js";
 import {
   formatEmployerSearch,
@@ -19,11 +20,35 @@ const rawFlag = z
 
 const employerId = z
   .string()
-  .regex(/^\d+$/, "employer_id must be a numeric hh.ru id");
+  .regex(/^[1-9]\d*$/, "employer_id must be a positive numeric hh.ru id");
 
 const managerId = z
   .string()
-  .regex(/^\d+$/, "manager_id must be a numeric hh.ru id");
+  .regex(/^[1-9]\d*$/, "manager_id must be a positive numeric hh.ru id");
+
+const accountIdNote =
+  "Id of the authenticated employer/manager; omit to resolve from /me. Do not pass 0.";
+
+const MISSING_ACCOUNT_IDS =
+  "не удалось определить id аккаунта, вызовите `validate_token {raw:true}`";
+
+export async function resolveAccountIds(
+  params: { employer_id?: string; manager_id?: string },
+  need: { employer?: boolean; manager?: boolean } = {},
+): Promise<{ employerId: string; managerId: string }> {
+  const wantEmployer = need.employer !== false;
+  const wantManager = need.manager !== false;
+  let employerId = params.employer_id;
+  let managerId = params.manager_id;
+  if ((wantEmployer && !employerId) || (wantManager && !managerId)) {
+    const me = await getMeIds();
+    employerId = employerId || me.employerId;
+    managerId = managerId || me.managerId;
+  }
+  if (wantEmployer && !employerId) throw new Error(MISSING_ACCOUNT_IDS);
+  if (wantManager && !managerId) throw new Error(MISSING_ACCOUNT_IDS);
+  return { employerId: employerId ?? "", managerId: managerId ?? "" };
+}
 
 export const searchEmployersSchema = z.object({
   text: z.string().describe("Company name to search for"),
@@ -86,7 +111,7 @@ export async function handleGetEmployerVacancies(
 // --- ATS / employer-scoped GETs (require token) ---
 
 export const listEmployerManagersSchema = z.object({
-  employer_id: employerId.describe("Employer ID"),
+  employer_id: employerId.optional().describe(accountIdNote),
   page: z.number().int().min(0).default(0).describe("Page number (0-based)"),
   per_page: z.number().int().min(1).max(100).default(20).describe("Results per page"),
   raw: rawFlag,
@@ -96,19 +121,20 @@ export async function handleListEmployerManagers(
   params: z.infer<typeof listEmployerManagersSchema>,
 ): Promise<string> {
   requireToken();
+  const { employerId: eid } = await resolveAccountIds(params, { manager: false });
   const query = new URLSearchParams();
   query.set("page", String(params.page));
   query.set("per_page", String(params.per_page));
   const result = await hhGet(
-    `/employers/${encodeURIComponent(params.employer_id)}/managers?${query.toString()}`,
+    `/employers/${encodeURIComponent(eid)}/managers?${query.toString()}`,
   );
   if (params.raw) return JSON.stringify(result, null, 2);
   return formatManagerList(result as SearchResult<EmployerManager>);
 }
 
 export const getEmployerManagerSchema = z.object({
-  employer_id: employerId.describe("Employer ID"),
-  manager_id: managerId.describe("Manager ID"),
+  employer_id: employerId.optional().describe(accountIdNote),
+  manager_id: managerId.optional().describe(accountIdNote),
   raw: rawFlag,
 });
 
@@ -116,16 +142,17 @@ export async function handleGetEmployerManager(
   params: z.infer<typeof getEmployerManagerSchema>,
 ): Promise<string> {
   requireToken();
+  const ids = await resolveAccountIds(params);
   const result = await hhGet(
-    `/employers/${encodeURIComponent(params.employer_id)}/managers/${encodeURIComponent(params.manager_id)}`,
+    `/employers/${encodeURIComponent(ids.employerId)}/managers/${encodeURIComponent(ids.managerId)}`,
   );
   if (params.raw) return JSON.stringify(result, null, 2);
   return formatManager(result as EmployerManager);
 }
 
 export const getManagerResumeLimitsSchema = z.object({
-  employer_id: employerId.describe("Employer ID"),
-  manager_id: managerId.describe("Manager ID"),
+  employer_id: employerId.optional().describe(accountIdNote),
+  manager_id: managerId.optional().describe(accountIdNote),
   raw: rawFlag,
 });
 
@@ -133,16 +160,17 @@ export async function handleGetManagerResumeLimits(
   params: z.infer<typeof getManagerResumeLimitsSchema>,
 ): Promise<string> {
   requireToken();
+  const ids = await resolveAccountIds(params);
   const result = await hhGet(
-    `/employers/${encodeURIComponent(params.employer_id)}/managers/${encodeURIComponent(params.manager_id)}/limits/resume`,
+    `/employers/${encodeURIComponent(ids.employerId)}/managers/${encodeURIComponent(ids.managerId)}/limits/resume`,
   );
   if (params.raw) return JSON.stringify(result, null, 2);
   return formatNegotiationsStatistics(result);
 }
 
 export const getManagerNegotiationsStatisticsSchema = z.object({
-  employer_id: employerId.describe("Employer ID"),
-  manager_id: managerId.describe("Manager ID"),
+  employer_id: employerId.optional().describe(accountIdNote),
+  manager_id: managerId.optional().describe(accountIdNote),
   raw: rawFlag,
 });
 
@@ -150,8 +178,9 @@ export async function handleGetManagerNegotiationsStatistics(
   params: z.infer<typeof getManagerNegotiationsStatisticsSchema>,
 ): Promise<string> {
   requireToken();
+  const ids = await resolveAccountIds(params);
   const result = await hhGet(
-    `/employers/${encodeURIComponent(params.employer_id)}/managers/${encodeURIComponent(params.manager_id)}/negotiations_statistics`,
+    `/employers/${encodeURIComponent(ids.employerId)}/managers/${encodeURIComponent(ids.managerId)}/negotiations_statistics`,
   );
   if (params.raw) return JSON.stringify(result, null, 2);
   return formatNegotiationsStatistics(result);
@@ -312,7 +341,7 @@ export async function handleGetEmployerVacancyAreas(
 }
 
 export const getEmployerDepartmentsSchema = z.object({
-  employer_id: employerId.describe("Employer ID"),
+  employer_id: employerId.optional().describe(accountIdNote),
   raw: rawFlag,
 });
 
@@ -320,8 +349,9 @@ export async function handleGetEmployerDepartments(
   params: z.infer<typeof getEmployerDepartmentsSchema>,
 ): Promise<string> {
   requireToken();
+  const { employerId: eid } = await resolveAccountIds(params, { manager: false });
   const result = await hhGet(
-    `/employers/${encodeURIComponent(params.employer_id)}/departments`,
+    `/employers/${encodeURIComponent(eid)}/departments`,
   );
   if (params.raw) return JSON.stringify(result, null, 2);
   const items =

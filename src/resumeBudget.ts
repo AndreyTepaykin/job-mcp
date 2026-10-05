@@ -36,6 +36,8 @@ export interface GatedPace {
 }
 
 const STALE_LOCK_MS = 30_000;
+/** Drop writer pids that have not been seen for this long. */
+const WRITER_TTL_MS = 24 * 60 * 60 * 1000;
 /** Half-open probe reservations older than this are considered abandoned. */
 export const PROBE_TTL_MS = 30_000;
 
@@ -108,6 +110,8 @@ export interface SharedBreaker {
   recoverySuccesses?: number;
   lastWriter?: string;
   writers?: string[];
+  /** Last time each writer id was seen; used to drop dead pids. */
+  writerSeen?: Record<string, number>;
 }
 
 interface SharedState {
@@ -413,6 +417,29 @@ export function readSharedBreaker(
   }
 }
 
+function mergeWriters(
+  shared: SharedBreaker | undefined,
+  incoming: SharedBreaker,
+  now: number,
+): { writers: string[]; writerSeen: Record<string, number> } {
+  const seen: Record<string, number> = { ...(shared?.writerSeen ?? {}) };
+  for (const w of shared?.writers ?? []) {
+    if (seen[w] == null) seen[w] = now;
+  }
+  for (const w of incoming.writers ?? []) {
+    seen[w] = now;
+  }
+  for (const [id, at] of Object.entries(seen)) {
+    if (now - at > WRITER_TTL_MS) delete seen[id];
+  }
+  const writers = Object.keys(seen).slice(-8);
+  const kept = new Set(writers);
+  for (const id of Object.keys(seen)) {
+    if (!kept.has(id)) delete seen[id];
+  }
+  return { writers, writerSeen: seen };
+}
+
 /**
  * Monotonic merge of breaker state: `openUntil` never decreases, and a
  * closed/half-open write cannot overwrite an open state before it expires.
@@ -424,9 +451,7 @@ export function mergeBreaker(
 ): SharedBreaker {
   if (!shared) return incoming;
   const sharedUntil = shared.state === "open" ? (shared.openUntil ?? 0) : 0;
-  const writers = Array.from(
-    new Set([...(shared.writers ?? []), ...(incoming.writers ?? [])]),
-  ).slice(-8);
+  const { writers, writerSeen } = mergeWriters(shared, incoming, now);
 
   if (incoming.state === "open") {
     const incomingUntil = incoming.openUntil ?? 0;
@@ -440,12 +465,13 @@ export function mergeBreaker(
       fallbackUrl: base.fallbackUrl ?? shared.fallbackUrl,
       captchaUrl: base.captchaUrl ?? shared.captchaUrl,
       writers,
+      writerSeen,
     };
   }
 
   if (now < sharedUntil) {
     // Someone else's cooldown is still running — keep it.
-    return { ...shared, writers, lastWriter: incoming.lastWriter };
+    return { ...shared, writers, writerSeen, lastWriter: incoming.lastWriter };
   }
 
   if (incoming.state === "half-open") {
@@ -455,7 +481,7 @@ export function mergeBreaker(
       shared.probeBy != null &&
       shared.probeBy !== incoming.sourceInstance &&
       (shared.probeAt ?? 0) > now - PROBE_TTL_MS;
-    if (otherProbe) return { ...shared, writers, lastWriter: incoming.lastWriter };
+    if (otherProbe) return { ...shared, writers, writerSeen, lastWriter: incoming.lastWriter };
   }
 
   return {
@@ -463,6 +489,7 @@ export function mergeBreaker(
     failures: incoming.state === "closed" ? incoming.failures : Math.max(incoming.failures ?? 0, shared.failures ?? 0),
     recoveryUntil: Math.max(incoming.recoveryUntil ?? 0, shared.recoveryUntil ?? 0) || undefined,
     writers,
+    writerSeen,
   };
 }
 

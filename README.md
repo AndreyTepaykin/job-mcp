@@ -104,9 +104,13 @@ HTTP-режим stateless, по умолчанию слушает `127.0.0.1` с
 | `HH_CAPTCHA_RECOVERY_STEP_MS` | нет | Пауза после пробного чтения и мин. пауза перед повтором 404 в recovery (по умолчанию 5000). |
 | `HH_CACHE_DIR` / `HH_CACHE_TTL_MS` | нет | Кэш резюме на диске (TTL 24ч; `0` отключает). Ключ — `sha256(resume_id, topic_id, vacancy_id)`; `HH_CACHE_DIR=off` выключает. |
 | `HH_LEDGER_FILE` / `HH_LOG_DIR` | нет | JSONL-ledger гейтед-чтений и лог запросов (по умолчанию выкл.). |
+| `HH_INSTANCE` | нет | Метка инстанса в ledger, `/health` и `hh_usage_report` (иначе `HH_USER_AGENT`, иначе `HTTP_PORT`). |
+| `HH_REQUIRE_TOPIC` | нет | `1`/`true`/`on` — `get_resume` без `topic_id` не ходит в сеть, пока не передан `allow_unscoped: true`. |
 | `HH_EXPORT_DIR` | нет | Каталог экспорта для `collect_vacancy_resumes`. |
 | `HH_QUOTA_CHECK` | нет | `off` — не запрашивать лимит просмотров для строки в ответе. |
 | `HH_QUOTA_PATH_TTL_MS` | нет | Сколько помнить рабочий путь квоты, не пробуя другой (по умолчанию 3600000). |
+| `HH_QUOTA_STALE_MS` | нет | Когда `hh_usage_report` считает квоту устаревшей и обновляет её (по умолчанию 1800000). |
+| `HH_DEBUG` | нет | `1` — писать `quota.path.probe` (иначе probe-404 не логируются). |
 | `HH_API_BASE_URL` | нет | Базовый URL API (по умолчанию `https://api.hh.ru`) — для тестов на мок-сервере. |
 | `HH_TOOLS` / `HH_TOOLS_EXCLUDE` | нет | Allow/deny список имён и групп инструментов. CLI: `--tools` / `--tools-exclude`. |
 | `HTTP_PORT` / `PORT` | нет | Порт HTTP-режима (по умолчанию 3000). HTTP включается только флагом `--http`. |
@@ -139,13 +143,13 @@ HTTP-режим stateless, по умолчанию слушает `127.0.0.1` с
 | Инструмент | Описание | Токен? |
 |------|-------------|:------:|
 | `search_resumes` | Поиск резюме кандидатов по ключевым словам, региону, роли, зарплате, опыту | **да** |
-| `get_resume` | Полное резюме. Если резюме из отклика — всегда передавайте `topic_id` (+`vacancy_id`): иначе бьёте в базу резюме и ловите captcha | **да** |
+| `get_resume` | Полное резюме. Если резюме из отклика — всегда передавайте `topic_id` (+`vacancy_id`): иначе бьёте в базу резюме и ловите captcha. При `HH_REQUIRE_TOPIC` без `topic_id` нужен `allow_unscoped: true` | **да** |
 | `get_resumes` | Пакетное чтение до 50 резюме через бюджет. Предпочтительно `items: [{resume_id, topic_id}]` (старый `resume_ids` + `topics` поддерживается, опечатка в ключе — ошибка до сети). `require_topic: true` — без `topic_id` не читать (`skipped`). `out_dir` — raw-файлы + `manifest.json` / `negotiations.csv`. Статусы: `ok`, `cached`, `unscoped`, `captcha`, `not_found`, `failed`, `skipped`, `not_attempted` | **да** |
 | `collect_vacancy_resumes` | Сбор резюме по воронке вакансии → raw JSON + `manifest.json` / `negotiations.csv`; `cursor` по id откликов (устойчив к новым откликам между вызовами) при обрезке по `max`/`max_wait_ms`/окну | **да** |
 | `get_resume_negotiations_history` | История откликов по резюме | **да** |
 | `list_saved_resume_searches` | Список сохранённых поисков резюме | **да** |
 | `get_saved_resume_search` | Сохранённый поиск резюме по ID | **да** |
-| `hh_usage_report` | Локальный отчёт: ledger/лог, breaker, бюджет, кэш (без сети) | нет |
+| `hh_usage_report` | Локальный отчёт: ledger/лог, breaker, бюджет, кэш; квота обновляется, если отсутствует или старше `HH_QUOTA_STALE_MS` (не гейтед) | нет |
 
 ### ATS / отклики (токен работодателя)
 
@@ -189,7 +193,7 @@ hh.ru антифродом закрывает быстрые пакетные `G
 | `get_employer_vacancies` | Активные вакансии работодателя (публичный поиск с `employer_id`) | нет |
 | `list_employer_managers` | Менеджеры аккаунта (`employer_id`) | **да** |
 | `get_employer_manager` | Менеджер по ID | **да** |
-| `get_manager_resume_limits` | Лимиты просмотра резюме менеджера | **да** |
+| `get_manager_resume_limits` | Информативные лимиты просмотра резюме менеджера (счётчик hh.ru может не совпадать с фактом; 404/нули — не сигнал капчи). `employer_id`/`manager_id` можно не передавать | **да** |
 | `get_manager_negotiations_statistics` | Статистика откликов менеджера | **да** |
 | `list_active_vacancies` | Опубликованные вакансии своего аккаунта (`/employers/{id}/vacancies/active`) | **да** |
 | `list_archived_vacancies` | Архивные вакансии | **да** |

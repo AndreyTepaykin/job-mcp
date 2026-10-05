@@ -3,6 +3,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
+import { getInstanceLabel } from "./instance.js";
 
 function todayStamp(): string {
   const d = new Date();
@@ -111,14 +112,17 @@ export type LedgerStatus =
   | "cached"
   | "captcha"
   | "not_found"
-  | "failed";
+  | "failed"
+  | "skipped";
 
 export function appendLedger(
   entry: {
-    resume_id: string;
+    resume_id?: string;
     topic_id?: string;
+    path?: string;
     status: LedgerStatus;
     kind?: string;
+    reason?: string;
     ms?: number;
     request_id?: string;
     http_status?: number;
@@ -127,6 +131,7 @@ export function appendLedger(
     recovery?: boolean;
     breaker_denied?: boolean;
     coalesced?: boolean;
+    scope_explicit?: boolean;
   },
   env: NodeJS.ProcessEnv = process.env,
 ): void {
@@ -134,10 +139,13 @@ export function appendLedger(
   if (!file) return;
   appendLine(file, {
     ts: new Date().toISOString(),
+    instance: getInstanceLabel(env),
     resume_id: entry.resume_id,
     topic_id: entry.topic_id,
+    path: entry.path ? redactPath(entry.path) : undefined,
     status: entry.status,
     kind: entry.kind,
+    reason: entry.reason,
     ms: entry.ms,
     request_id: entry.request_id,
     http_status: entry.http_status,
@@ -146,14 +154,23 @@ export function appendLedger(
     recovery: entry.recovery || undefined,
     breaker_denied: entry.breaker_denied || undefined,
     coalesced: entry.coalesced || undefined,
+    scope_explicit: entry.scope_explicit || undefined,
   });
 }
 
 export interface UsageReport {
   source: "ledger" | "log" | "none" | "log-unreadable";
   coverage: { from?: string; to?: string };
+  /** Resume-id views + gated search reads (sum of views* + searchReads*). */
   gatedReadsToday: number;
   gatedReads7d: number;
+  /** Paid/scoped resume views by id (not search listings). */
+  viewsToday: number;
+  views7d: number;
+  /** Gated `/resumes?...` search reads. */
+  searchReadsToday: number;
+  searchReads7d: number;
+  gatedReadsTodayByInstance: Record<string, number>;
   /** Real captcha responses, deduplicated by request_id. */
   captchaCount: number;
   breakerOpens: number;
@@ -208,6 +225,19 @@ function readLogRows(logDir: string): Record<string, unknown>[] | null {
 
 const NETWORK_STATUSES = new Set(["ok", "unscoped", "captcha", "not_found", "failed"]);
 
+function rowInstance(row: Record<string, unknown>): string {
+  return typeof row.instance === "string" && row.instance.trim() ? row.instance : "unknown";
+}
+
+function isSearchRow(row: Record<string, unknown>): boolean {
+  if (row.kind === "search") return true;
+  if (typeof row.path === "string") {
+    const bare = row.path.split("?")[0] ?? row.path;
+    return bare === "/resumes";
+  }
+  return false;
+}
+
 export function summarizeUsage(env: NodeJS.ProcessEnv = process.env): UsageReport {
   const ledger = getLedgerFile(env);
   const logDir = getLogDir(env);
@@ -238,6 +268,11 @@ export function summarizeUsage(env: NodeJS.ProcessEnv = process.env): UsageRepor
     coverage: {},
     gatedReadsToday: 0,
     gatedReads7d: 0,
+    viewsToday: 0,
+    views7d: 0,
+    searchReadsToday: 0,
+    searchReads7d: 0,
+    gatedReadsTodayByInstance: {},
     captchaCount: 0,
     breakerOpens: 0,
     breakerDenied: 0,
@@ -277,19 +312,27 @@ export function summarizeUsage(env: NodeJS.ProcessEnv = process.env): UsageRepor
 
     if (source === "ledger") {
       const status = String(row.status ?? "");
+      if (status === "skipped" || status === "cached") {
+        if (status === "cached") report.cacheHits++;
+        continue;
+      }
       if (status === "captcha" && row.breaker_denied === true) {
         report.breakerDenied++;
         continue;
       }
       isNetworkRead = NETWORK_STATUSES.has(status);
       isCaptcha = status === "captcha";
-      if (status === "cached") report.cacheHits++;
-      if (status === "ok") report.okCount++;
-      if (status === "unscoped") report.unscoped++;
-      if (status === "not_found") report.notFound++;
-      if (status === "failed" || status === "captcha" || status === "not_found") {
+      if (!isSearchRow(row)) {
+        if (status === "ok") report.okCount++;
+        if (status === "unscoped") report.unscoped++;
+        if (status === "not_found") report.notFound++;
+        if (status === "failed" || status === "captcha" || status === "not_found") {
+          report.failCount++;
+          bumpStatus(row.http_status ?? (status === "captcha" ? 403 : status === "not_found" ? 404 : undefined));
+        }
+      } else if (status === "failed" || status === "captcha" || status === "not_found") {
         report.failCount++;
-        bumpStatus(row.http_status ?? (status === "captcha" ? 403 : status === "not_found" ? 404 : undefined));
+        bumpStatus(row.http_status ?? (status === "not_found" ? 404 : undefined));
       }
       if (typeof row.attempt === "number" && row.attempt > 1) report.retried++;
     } else if (source === "log") {
@@ -333,12 +376,21 @@ export function summarizeUsage(env: NodeJS.ProcessEnv = process.env): UsageRepor
 
     if (isNetworkRead && Number.isFinite(ts)) {
       report.cacheMisses++;
+      const search = isSearchRow(row);
       if (ts >= todayMs) {
         report.gatedReadsToday++;
+        if (search) report.searchReadsToday++;
+        else report.viewsToday++;
+        const inst = rowInstance(row);
+        report.gatedReadsTodayByInstance[inst] = (report.gatedReadsTodayByInstance[inst] ?? 0) + 1;
         const hour = String(new Date(ts).getHours()).padStart(2, "0");
         report.perHour[hour] = (report.perHour[hour] ?? 0) + 1;
       }
-      if (ts >= now - 7 * dayMs) report.gatedReads7d++;
+      if (ts >= now - 7 * dayMs) {
+        report.gatedReads7d++;
+        if (search) report.searchReads7d++;
+        else report.views7d++;
+      }
     }
   }
 

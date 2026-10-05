@@ -21,6 +21,7 @@ import {
   type GatedSlot,
 } from "./resumeBudget.js";
 import { logHhEvent, logHhRequest } from "./requestLog.js";
+import { getInstanceLabel } from "./instance.js";
 
 export { HhApiError, HhAccessError, HhNotFoundError } from "./hhErrors.js";
 export { getResumeBudgetHealth } from "./resumeBudget.js";
@@ -135,7 +136,9 @@ export async function hhGet(
     };
     const log = (entry: { status?: number; ms?: number; request_id?: string; kind?: string }) => {
       if (opts.probe && (entry.status ?? 0) >= 400) {
-        logHhEvent("quota.path.probe", { path, ok: false, status: entry.status }, env);
+        if (env.HH_DEBUG === "1" || env.HH_DEBUG?.trim().toLowerCase() === "true") {
+          logHhEvent("quota.path.probe", { path, ok: false, status: entry.status }, env);
+        }
         return;
       }
       logHhRequest({ ...logBase, ...entry }, env);
@@ -289,10 +292,12 @@ export async function hhGet(
 
 /** Health extras for GET /health. */
 export function getClientHealth(): {
+  instance: string;
   resumeBudget: ReturnType<typeof getResumeBudgetHealth>;
   captchaBreaker: ReturnType<typeof getCaptchaBreakerHealth>;
 } {
   return {
+    instance: getInstanceLabel(),
     resumeBudget: getResumeBudgetHealth(),
     captchaBreaker: getCaptchaBreakerHealth(),
   };

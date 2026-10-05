@@ -259,6 +259,7 @@ const ALL_TOOLS: ToolDef[] = [
       description:
         "Get full resume details: experience, education, skills, contacts. " +
         "If the resume came through an отклик, always pass topic_id (+vacancy_id): the unscoped read hits the resume database, consumes a paid view and is the call hh.ru captcha-gates. " +
+        "When HH_REQUIRE_TOPIC is on, unscoped reads require allow_unscoped:true. " +
         "Requires an EMPLOYER OAuth token + paid resume-database access.",
       schema: getResumeSchema.shape,
       handler: handleGetResume,
@@ -384,28 +385,29 @@ const ALL_TOOLS: ToolDef[] = [
     {
       name: "list_employer_managers",
       description:
-        "List managers for an employer account. Requires employer_id and HH_ACCESS_TOKEN.",
+        "List managers for an employer account. employer_id of the authenticated account can be omitted (resolved from /me). Requires HH_ACCESS_TOKEN.",
       schema: listEmployerManagersSchema.shape,
       handler: handleListEmployerManagers,
     },
     {
       name: "get_employer_manager",
       description:
-        "Get a single employer manager by id. Requires HH_ACCESS_TOKEN.",
+        "Get a single employer manager by id. employer_id/manager_id of the authenticated account can be omitted (resolved from /me). Requires HH_ACCESS_TOKEN.",
       schema: getEmployerManagerSchema.shape,
       handler: handleGetEmployerManager,
     },
     {
       name: "get_manager_resume_limits",
       description:
-        "Get resume-view limits for a manager. Requires HH_ACCESS_TOKEN.",
+        "Informational resume-view limits for a manager (hh.ru counter may not match real views; 404/zeros are not a captcha signal). " +
+        "employer_id/manager_id of the authenticated account can be omitted (resolved from /me). Do not pass 0. Requires HH_ACCESS_TOKEN.",
       schema: getManagerResumeLimitsSchema.shape,
       handler: handleGetManagerResumeLimits,
     },
     {
       name: "get_manager_negotiations_statistics",
       description:
-        "Get negotiations statistics for a manager. Requires HH_ACCESS_TOKEN.",
+        "Get negotiations statistics for a manager. employer_id/manager_id of the authenticated account can be omitted (resolved from /me). Requires HH_ACCESS_TOKEN.",
       schema: getManagerNegotiationsStatisticsSchema.shape,
       handler: handleGetManagerNegotiationsStatistics,
     },
@@ -454,7 +456,7 @@ const ALL_TOOLS: ToolDef[] = [
     {
       name: "get_employer_departments",
       description:
-        "List departments for an employer. Requires HH_ACCESS_TOKEN.",
+        "List departments for an employer. employer_id of the authenticated account can be omitted (resolved from /me). Requires HH_ACCESS_TOKEN.",
       schema: getEmployerDepartmentsSchema.shape,
       handler: handleGetEmployerDepartments,
     },
@@ -655,6 +657,7 @@ export function getHealthPayload(): Record<string, unknown> {
   const client = getClientHealth();
   return {
     status: "ok",
+    instance: client.instance,
     tools: TOOL_COUNT,
     defaultTools: DEFAULT_TOOL_COUNT,
     filterActive: filterMeta.filterActive,

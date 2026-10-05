@@ -19,6 +19,8 @@ let cachedQuota: { at: number; quota: ResumeQuota | null } | null = null;
 let lastKnown: { at: number; quota: ResumeQuota; path: string } | null = null;
 /** Index into the candidate path list that last answered, and when. */
 let preferredPath: { index: number; at: number } | null = null;
+/** Paths that 4xx/5xx'd, skip until this timestamp. */
+let badPathUntil: Record<number, number> = {};
 const ME_TTL = 5 * 60_000;
 const QUOTA_TTL = 5 * 60_000;
 
@@ -29,15 +31,33 @@ function quotaPathTtl(env: NodeJS.ProcessEnv): number {
     : 3_600_000;
 }
 
+function quotaStaleMs(env: NodeJS.ProcessEnv): number {
+  const n = Number(env.HH_QUOTA_STALE_MS);
+  return Number.isFinite(n) && n >= 0 && String(env.HH_QUOTA_STALE_MS ?? "").trim() !== ""
+    ? n
+    : 1_800_000;
+}
+
+export interface LastKnownQuota {
+  quota: ResumeQuota;
+  quotaPath: string;
+  quotaAgeS: number;
+  refreshedAt: string;
+  stale: boolean;
+}
+
 /** Last successfully read quota (no network) for diagnostics. */
-export function getLastKnownQuota():
-  | { quota: ResumeQuota; quotaPath: string; quotaAgeS: number }
-  | null {
+export function getLastKnownQuota(
+  env: NodeJS.ProcessEnv = process.env,
+): LastKnownQuota | null {
   if (!lastKnown) return null;
+  const quotaAgeS = Math.round((Date.now() - lastKnown.at) / 1000);
   return {
     quota: lastKnown.quota,
     quotaPath: lastKnown.path,
-    quotaAgeS: Math.round((Date.now() - lastKnown.at) / 1000),
+    quotaAgeS,
+    refreshedAt: new Date(lastKnown.at).toISOString(),
+    stale: Date.now() - lastKnown.at > quotaStaleMs(env),
   };
 }
 
@@ -46,7 +66,7 @@ function quotaEnabled(env: NodeJS.ProcessEnv): boolean {
   return raw !== "off" && raw !== "0" && raw !== "false";
 }
 
-async function getMeIds(_env: NodeJS.ProcessEnv): Promise<MeIds> {
+export async function getMeIds(_env: NodeJS.ProcessEnv = process.env): Promise<MeIds> {
   if (cachedMe && Date.now() - cachedMe.at < ME_TTL) return cachedMe.ids;
   try {
     const me = (await hhGet("/me", { cost: "normal" })) as {
@@ -94,7 +114,10 @@ export async function fetchResumeQuota(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<ResumeQuota | null> {
   if (!quotaEnabled(env)) return null;
-  if (cachedQuota && Date.now() - cachedQuota.at < QUOTA_TTL) return cachedQuota.quota;
+  if (cachedQuota && Date.now() - cachedQuota.at < QUOTA_TTL) {
+    const stale = lastKnown != null && Date.now() - lastKnown.at > quotaStaleMs(env);
+    if (!stale) return cachedQuota.quota;
+  }
 
   const ids = await getMeIds(env);
   if (!ids.employerId || !ids.managerId) {
@@ -107,26 +130,26 @@ export async function fetchResumeQuota(
     `/employers/${encodeURIComponent(ids.employerId)}/managers/${encodeURIComponent(ids.managerId)}/limits/resume`,
   ];
 
+  const ttl = quotaPathTtl(env);
   const order =
-    preferredPath && Date.now() - preferredPath.at < quotaPathTtl(env)
+    preferredPath && Date.now() - preferredPath.at < ttl
       ? [preferredPath.index]
       : paths.map((_, i) => i);
 
   for (const i of order) {
+    if ((badPathUntil[i] ?? 0) > Date.now()) continue;
     const p = paths[i]!;
     try {
       const data = await hhGet(p, { cost: "normal", probe: true });
       const quota = parseQuotaPayload(data);
       if (quota) {
         cachedQuota = { at: Date.now(), quota };
-        if (!preferredPath || preferredPath.index !== i) {
-          preferredPath = { index: i, at: Date.now() };
-        }
+        preferredPath = { index: i, at: Date.now() };
         lastKnown = { at: Date.now(), quota, path: p.replace(/\/employers\/[^/]+\/managers\/[^/]+/, "/employers/{id}/managers/{id}") };
         return quota;
       }
     } catch {
-      /* try next */
+      badPathUntil[i] = Date.now() + ttl;
     }
   }
   preferredPath = null;
@@ -143,4 +166,5 @@ export function __resetQuotaCacheForTests(): void {
   cachedQuota = null;
   lastKnown = null;
   preferredPath = null;
+  badPathUntil = {};
 }

@@ -21,6 +21,7 @@ import {
   writeResumeCache,
 } from "../resumeCache.js";
 import { appendLedger } from "../requestLog.js";
+import { envFlag } from "../instance.js";
 import { fetchResumeQuota, formatQuotaLine } from "../quota.js";
 import {
   GatedDeadlineError,
@@ -107,15 +108,43 @@ export async function handleSearchResumes(
   query.set("per_page", String(params.per_page));
   query.set("page", String(params.page));
 
-  const result = await hhGet(`/resumes?${query.toString()}`);
-  if (params.raw) return JSON.stringify(result, null, 2);
-  return formatResumeSearch(result as SearchResult<Resume>);
+  const path = `/resumes?${query.toString()}`;
+  const t0 = Date.now();
+  try {
+    const result = await hhGet(path);
+    appendLedger({
+      kind: "search",
+      path,
+      status: "ok",
+      http_status: 200,
+      ms: Date.now() - t0,
+    });
+    if (params.raw) return JSON.stringify(result, null, 2);
+    return formatResumeSearch(result as SearchResult<Resume>);
+  } catch (err) {
+    const httpStatus = err instanceof HhApiError ? err.status : undefined;
+    appendLedger({
+      kind: "search",
+      path,
+      status: err instanceof HhNotFoundError ? "not_found" : "failed",
+      http_status: httpStatus,
+      ms: Date.now() - t0,
+      request_id: err instanceof HhApiError ? err.requestId : undefined,
+    });
+    throw err;
+  }
 }
 
 export const getResumeSchema = z.object({
   resume_id: resumeId.describe("Resume ID"),
   topic_id: topicId,
   vacancy_id: vacancyId,
+  allow_unscoped: z
+    .boolean()
+    .optional()
+    .describe(
+      "Confirm a paid resume-database view when topic_id is omitted. Required when HH_REQUIRE_TOPIC is on.",
+    ),
   no_cache: z
     .boolean()
     .optional()
@@ -141,6 +170,8 @@ export interface FetchResumeOptions {
   topic_id?: string;
   vacancy_id?: string;
   no_cache?: boolean;
+  /** Caller explicitly opted into an unscoped (paid) view. */
+  scopeExplicit?: boolean;
   /** Force gated budget even for scoped reads (batch tools). */
   forceGated?: boolean;
   /** Epoch ms: throw GatedDeadlineError instead of waiting for a slot past it. */
@@ -173,6 +204,7 @@ export async function fetchResume(opts: FetchResumeOptions): Promise<FetchResume
         resume_id: opts.resume_id,
         topic_id: opts.topic_id,
         status: "cached",
+        scope_explicit: opts.scopeExplicit && scope === "unscoped",
       });
       return {
         payload: hit.payload,
@@ -194,6 +226,7 @@ export async function fetchResume(opts: FetchResumeOptions): Promise<FetchResume
       topic_id: opts.topic_id,
       status: "cached",
       coalesced: true,
+      scope_explicit: opts.scopeExplicit && scope === "unscoped",
     });
     return { ...shared, cached: true, coalesced: true, warning };
   }
@@ -245,6 +278,7 @@ async function networkRead(
       status: scope === "unscoped" ? "unscoped" : "ok",
       ms: Date.now() - t0,
       recovery,
+      scope_explicit: opts.scopeExplicit && scope === "unscoped",
     });
     return { payload, path, cached: false, scope, warning };
   } catch (err) {
@@ -272,15 +306,28 @@ async function networkRead(
   }
 }
 
+const NO_TOPIC_MSG =
+  "не передан `topic_id`; возьмите его из `get_application`/`list_applications` или подтвердите платный просмотр `allow_unscoped: true`";
+
 export async function handleGetResume(
   params: z.infer<typeof getResumeSchema>,
 ): Promise<string> {
   requireToken(RESUME_ACCESS_NOTE);
+  const unscoped = !params.topic_id;
+  if (unscoped && envFlag("HH_REQUIRE_TOPIC") && !params.allow_unscoped) {
+    appendLedger({
+      resume_id: params.resume_id,
+      status: "skipped",
+      reason: "no topic_id",
+    });
+    throw new Error(NO_TOPIC_MSG);
+  }
   const result = await fetchResume({
     resume_id: params.resume_id,
     topic_id: params.topic_id,
     vacancy_id: params.vacancy_id,
     no_cache: params.no_cache,
+    scopeExplicit: Boolean(params.allow_unscoped && unscoped),
   });
 
   if (params.raw) {

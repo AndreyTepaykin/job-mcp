@@ -36,7 +36,7 @@ function baseUrl(env: NodeJS.ProcessEnv = process.env): string {
 const TIMEOUT = 10_000;
 const MAX_RETRIES = 3;
 
-const DEFAULT_USER_AGENT = `hh-mcp/${VERSION} (+https://github.com/AndreyTepaykin/hh-mcp)`;
+const DEFAULT_USER_AGENT = `hh-mcp/${VERSION} (+https://github.com/AndreyTepaykin/job-mcp)`;
 const USER_AGENT = process.env.HH_USER_AGENT?.trim() || DEFAULT_USER_AGENT;
 
 // Rate limiter: 5 requests per second (normal traffic).

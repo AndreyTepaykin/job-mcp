@@ -3,7 +3,7 @@
 Если вы искали, как подключить hh.ru к Claude или другому ИИ-агенту, — этот сервер даёт агенту поиск по вакансиям и резюме, inbox откликов (ATS), карточки работодателей, статистику зарплат и справочники hh.ru по России и СНГ. Спрашиваете «найди Python-вакансии в Москве от 250 000 ₽ на удалёнке» — агент возвращает готовый список с зарплатами и опытом, а не ссылку на выдачу. Поиск вакансий работает без токена; токен нужен для базы резюме и ATS.
 
 [![npm](https://img.shields.io/npm/v/@andrey-tepaykin/hh-mcp)](https://www.npmjs.com/package/@andrey-tepaykin/hh-mcp)
-[![CI](https://github.com/AndreyTepaykin/hh-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/AndreyTepaykin/hh-mcp/actions)
+[![CI](https://github.com/AndreyTepaykin/job-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/AndreyTepaykin/job-mcp/actions)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 ![Демонстрация: вопрос «найди Python-вакансии в Москве от 250 000 ₽ на удалёнке» — агент вызывает search_vacancies и отвечает списком вакансий](https://raw.githubusercontent.com/theYahia/WWmcp/main/servers/hh/assets/demo.svg)
@@ -254,8 +254,8 @@ hh.ru антифродом закрывает быстрые пакетные `G
 ## Разработка
 
 ```bash
-git clone https://github.com/AndreyTepaykin/hh-mcp.git
-cd hh-mcp
+git clone https://github.com/AndreyTepaykin/job-mcp.git
+cd job-mcp
 npm install
 npm run build
 npm test
@@ -272,4 +272,4 @@ MIT
 
 ---
 
-Репозиторий: [AndreyTepaykin/hh-mcp](https://github.com/AndreyTepaykin/hh-mcp) · npm: [@andrey-tepaykin/hh-mcp](https://www.npmjs.com/package/@andrey-tepaykin/hh-mcp)
+Репозиторий: [AndreyTepaykin/job-mcp](https://github.com/AndreyTepaykin/job-mcp) · npm: [@andrey-tepaykin/hh-mcp](https://www.npmjs.com/package/@andrey-tepaykin/hh-mcp)

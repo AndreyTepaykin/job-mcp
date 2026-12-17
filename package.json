@@ -63,11 +63,11 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/AndreyTepaykin/hh-mcp.git"
+    "url": "https://github.com/AndreyTepaykin/job-mcp.git"
   },
-  "homepage": "https://github.com/AndreyTepaykin/hh-mcp#readme",
+  "homepage": "https://github.com/AndreyTepaykin/job-mcp#readme",
   "bugs": {
-    "url": "https://github.com/AndreyTepaykin/hh-mcp/issues"
+    "url": "https://github.com/AndreyTepaykin/job-mcp/issues"
   },
   "author": "Andrey Tepaykin (https://github.com/AndreyTepaykin)"
 }
